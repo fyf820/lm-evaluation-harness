@@ -425,3 +425,102 @@ lm-eval --help
   - 当前仍是 Phase 2 脚手架形态：单轮 `generate_until` + 结构化轨迹/解析接口 + 离线评分闭环；尚未把完整多轮 ReAct 编排接入 harness 调度。
   - Trace 已有记录器与导出脚本，但尚未接入 evaluator 主流程自动落盘（计划 Phase 3 推进）。
   - `CodeExecTool` 只适合可信本地离线评测 fixture，不适合执行不可信代码；容器/系统调用级隔离不在 Phase 2 范围。
+
+## 14. Phase 3 开工清单（可直接照着做）
+
+### 14.1 目录与文件落点（与现有仓库对齐）
+- **Trace（在 Phase 2 预适配基础上扩展）**：
+  - `lm_eval/memory/trace_recorder.py`：保留现有 JSONL 记录能力，补齐 schema/version 字段与写入选项
+  - （可选）`lm_eval/memory/trace_schema.py`：统一 trace record / step 字段定义与轻量校验（不引入重依赖）
+- **Judge**：
+  - `lm_eval/judge/__init__.py`
+  - `lm_eval/judge/base.py`：定义 `JudgeResult`（`score` 0~1、`passed`、`comment`、`meta`）与统一接口
+  - `lm_eval/judge/openai_compatible.py`：OpenAI-compatible Chat Completions 调用（支持 `base_url` / `api_key` / `model` / `timeout`）
+  - （可选）`lm_eval/judge/mock.py`：离线测试用 MockJudge
+- **评测主流程接入点（谨慎改动，默认行为不变）**：
+  - `lm_eval/evaluator.py`：在 `simple_evaluate` / `evaluate` 增加可选 trace/judge 参数与落盘逻辑（默认关闭）
+  - `lm_eval/_cli/run.py`：CLI 参数透传（trace 输出路径、judge 开关/阈值等）；`lm_eval/__main__.py` 仅是入口，不作为主要改动点
+  - （可选）`lm_eval/loggers/evaluation_tracker.py`：仅当需要与现有结果目录/命名体系对齐时再接入；不把 trace 文本混入结果聚合
+  - 原则：不破坏现有任务评测；Trace/Judge 默认关闭，仅 agent 任务/显式开启时生效
+- **脚本/示例**：
+  - 复用 `scripts/export_agent_traces.py`（保留离线导出）
+  - 新增 `scripts/run_agent_judge_demo.py`（或同类命名）：用 MockJudge/可配置 API 对 agent trace 做打分演示
+- **测试**：
+  - `tests/test_trace_schema_or_recorder.py`（可扩展现有 recorder 测试）
+  - `tests/test_judge_mock.py` / `tests/test_judge_openai_compatible.py`（HTTP mock，不走真实网络）
+  - `tests/test_agent_trace_integration.py`（dummy LM + mock judge，验证可选落盘/打分）
+
+> 注意：继续沿用 `lm_eval/` 包内扩展与 `scripts/` 脚本结构；不要新增 `src/`。
+
+### 14.2 Trace 系统（Phase 3 目标：从“脚本导出”到“主流程可选落盘”）
+- **Schema 标准化（向后兼容 Phase 2）**：
+  - record 级字段建议：`schema_version`、`timestamp`、`run_id`、`task_name`、`task_id`、`doc_id`、`model_name`、`trace`、`final_answer`、`task_score`、`judge`（可空）、`extra`
+  - step 级字段建议复用 Phase 2：`step`、`state`、`thought`、`tool_call`、`observation`、`final`、`raw_output`（可选）
+  - 兼容要求：Phase 2 已有 `score` 字段保留为 alias（读取兼容；新写入时 `task_score` 为规范字段，同时写 `score` 以兼容旧读取逻辑），不得破坏现有 `TraceRecorder.load_traces()` / 导出脚本
+- **主流程自动落盘（默认关闭）**：
+  - 在 `simple_evaluate`/`evaluate` 增加可选参数（例如 `agent_trace_output`），开启后自动写 JSONL；CLI 通过 `lm_eval/_cli/run.py` 透传
+  - **`log_samples=False` 时也允许单独写 agent trace**：trace 落盘由 `agent_trace_output`（或等价开关）独立控制，不依赖 `log_samples`；两者可同时开启，也可只开其一
+  - 仅对 agent 任务或存在 trace 的样本写入；普通任务不受影响
+  - 写盘失败策略要明确（默认报错，避免静默丢 trace）；如支持 warning 模式需在文档/参数中标注
+- **边界**：
+  - trace 文本/工具日志/Judge 评语 **不得**进入 `process_results` 聚合指标
+  - 主流程集成优先做“可观测 + 可导出”，不在 Phase 3 强行引入完整多轮 ReAct 调度
+  - 不修改现有任务语义，不改变 `simple_evaluate` 默认返回结构（除显式开启的新字段/文件）
+
+### 14.3 LLM-as-Judge（可离线测试，真实 API 可配置）
+- **接口设计**：
+  - 输入：`question` / `model_answer` / `reference`（可选）/ `trace`（可选）/ rubric
+  - 输出：`score`（0~1 浮点）、`passed`（bool，可按阈值计算）、`comment`（简短评语）、`raw_response` 或 `meta`
+- **实现策略**：
+  - 优先做 OpenAI-compatible 通用实现，覆盖国内兼容接口（如阿里百炼/智谱/月之暗面等），MVP 不绑定单一厂商 SDK
+  - 通过环境变量或 CLI 参数传入 `api_key`/`base_url`/`model`；代码中不写死密钥，不在日志中打印密钥
+  - 超时、HTTP 错误、非 JSON/坏 JSON、分数越界要有清晰异常或可配置降级策略
+- **测试策略**：
+  - 单测使用 MockJudge / HTTP mock，保证 CI/本地无网可跑
+  - 真实 API 仅作为手工 smoke（可选），不进入默认测试
+
+### 14.4 评测流程集成（阈值判定）
+- **接入方式（建议最小侵入）**：
+  - 在样本结果可用的位置调用 Judge（例如 agent 任务样本构建后、写 trace 前），生成 `judge.score` 与 `judge.comment`
+  - 聚合指标固定使用 **`judge_score`**（0~1 浮点，mean 聚合）；`passed` 由阈值派生，不单独作为默认聚合指标（后续如需可扩展 `judge_pass_rate`）
+- **阈值与指标**：
+  - 配置项示例：`judge_threshold=0.7`（CLI 参数优先；任务 metadata 可作为后续扩展）
+  - 阈值比较规则需在代码/文档中写明（建议 `score >= threshold` 为 pass）
+  - `comment` 仅写入 trace JSONL / 样本 `judge` 字段，不参与聚合
+- **samples / trace 字段建议（明确约定）**：
+  - **Trace JSONL（`agent_trace_output`）**：顶层保留 Phase 2 字段；`task_score` 为规范任务分数字段，同时写 `score` 作为 legacy alias。新增嵌套对象 `judge`：
+    - `judge.score`：judge 分数（0~1）
+    - `judge.passed`：是否通过阈值
+    - `judge.threshold`：实际使用阈值（如 0.7）
+    - `judge.comment`：简短评语
+    - `judge.model` / `judge.meta`（可选）：judge 模型与元信息
+  - **Harness `log_samples` 样本（`results["samples"]`）**：仅把 `judge_score` 作为数值 metric（进入聚合）；完整 judge 信息放在样本对象的 `judge` 字段（非 metric），例如 `judge.comment/passed/threshold`，避免把文本混入 metrics
+  - 两处的 `judge.score` / `judge_score` 数值应一致；`comment` 不进入 `process_results` / aggregation
+- **失败策略（需在实现中明确）**：
+  - 默认建议 fail-closed（配置了 judge 但调用失败则报错），避免误报通过
+  - 可选 fail-open 仅用于调试，并在输出中明确标记（不作为默认）
+
+### 14.5 测试清单（Phase 3）
+- **Trace**：
+  - 记录器写入/读取 JSONL；新增字段不破坏 Phase 2 旧记录（含旧 `score` 字段兼容）
+  - 开启 trace 输出时，agent 任务评测会生成 JSONL 文件（dummy LM，无网）
+  - `log_samples=False` 且 `agent_trace_output` 开启时，仍能生成 agent trace JSONL
+- **Judge**：
+  - MockJudge 返回稳定分数与评语
+  - OpenAI-compatible 客户端请求构造正确（HTTP mock）
+  - 超时/非 200/坏 JSON/分数越界的错误处理
+- **集成**：
+  - dummy LM + mock judge 跑通一个 agent 任务，断言数值指标包含 `exact_match` 与 `judge_score`
+  - 阈值边界：`0.69 fail / 0.7 pass`（比较规则在文档/代码中写明）
+  - 断言 `judge.comment` 不进入聚合指标
+- **回归**：
+  - 现有 Phase 2 测试保持通过
+  - 默认不启用 trace/judge 时，现有非 agent 任务行为不变
+
+### 14.6 Phase 3 产出“完成定义”（DoD）
+- Trace 系统可在评测主流程中按开关自动落盘（JSONL），并与 Phase 2 trace 结构兼容（含旧 `score` 字段）。
+- `log_samples=False` 时仍可通过独立 trace 开关写出 agent trace。
+- LLM-as-Judge 有统一接口与 OpenAI-compatible 实现；无网环境可用 MockJudge 完成测试。
+- 评测流程支持 judge 阈值判定（默认 `score < 0.7` 为 fail），并输出数值指标 `judge_score`。
+- Judge 评语/trace 文本不进入聚合指标；失败策略明确且可测试。
+- 新增测试通过，`docs/PROJECT_PLAN_CN.md` 与 `docs/PROJECT_PLAN_EN.md` 同步更新。

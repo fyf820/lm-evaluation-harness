@@ -423,3 +423,102 @@ Each task should provide a few sample docs (inline YAML or task dir), clear `doc
   - The scaffold is still Phase 2 shaped: single-turn `generate_until` + structured trace/parsing + offline scoring; full multi-step ReAct orchestration is not wired into harness scheduling.
   - Trace recorder/export scripts exist, but automatic trace persistence in the evaluator main flow is planned for Phase 3.
   - `CodeExecTool` is only for trusted local offline fixtures; container/system-call isolation is out of scope for Phase 2.
+
+## 14. Phase 3 Kickoff Checklist (actionable)
+
+### 14.1 Directories and file placement (align with current repo)
+- **Trace (extend Phase 2 pre-adaptation)**:
+  - `lm_eval/memory/trace_recorder.py`: keep existing JSONL recording, add schema/version fields and write options
+  - (optional) `lm_eval/memory/trace_schema.py`: lightweight trace record/step schema and validation (no heavy deps)
+- **Judge**:
+  - `lm_eval/judge/__init__.py`
+  - `lm_eval/judge/base.py`: define `JudgeResult` (`score` 0~1, `passed`, `comment`, `meta`) and a common interface
+  - `lm_eval/judge/openai_compatible.py`: OpenAI-compatible Chat Completions client (`base_url` / `api_key` / `model` / `timeout`)
+  - (optional) `lm_eval/judge/mock.py`: MockJudge for offline tests
+- **Evaluation flow integration points (careful, default behavior unchanged)**:
+  - `lm_eval/evaluator.py`: add optional trace/judge args and persistence in `simple_evaluate` / `evaluate` (off by default)
+  - `lm_eval/_cli/run.py`: CLI arg plumbing (trace output path, judge enable/threshold etc.); `lm_eval/__main__.py` is only an entrypoint, not the main change point
+  - (optional) `lm_eval/loggers/evaluation_tracker.py`: only if alignment with existing output naming/layout is needed; do not mix trace text into aggregated results
+  - Principle: no behavior change for existing tasks unless trace/judge is explicitly enabled
+- **Scripts/examples**:
+  - Keep `scripts/export_agent_traces.py` (offline export)
+  - Add `scripts/run_agent_judge_demo.py` (or similar): score agent traces with MockJudge or a configured API
+- **Tests**:
+  - `tests/test_trace_schema_or_recorder.py` (or extend existing recorder tests)
+  - `tests/test_judge_mock.py` / `tests/test_judge_openai_compatible.py` (HTTP mocked, no real network)
+  - `tests/test_agent_trace_integration.py` (dummy LM + mock judge, verify optional trace output/scoring)
+
+> Note: keep extensions inside `lm_eval/` and scripts under `scripts/`; do not add a top-level `src/`.
+
+### 14.2 Trace system (Phase 3 goal: from script export to optional main-flow persistence)
+- **Schema standardization (backward compatible with Phase 2)**:
+  - Recommended record fields: `schema_version`, `timestamp`, `run_id`, `task_name`, `task_id`, `doc_id`, `model_name`, `trace`, `final_answer`, `task_score`, `judge` (nullable), `extra`
+  - Recommended step fields reuse Phase 2: `step`, `state`, `thought`, `tool_call`, `observation`, `final`, `raw_output` (optional)
+  - Compatibility: keep Phase 2 `score` readable as a legacy alias (new writes use `task_score` as canonical and also write `score`); do not break `TraceRecorder.load_traces()` / export scripts
+- **Automatic main-flow persistence (off by default)**:
+  - Add an optional arg in `simple_evaluate`/`evaluate` (e.g. `agent_trace_output`) to write JSONL when enabled; pass it through `lm_eval/_cli/run.py`
+  - **Allow agent trace writing even when `log_samples=False`**: trace persistence is controlled independently by `agent_trace_output` (or equivalent flag), not by `log_samples`; either can be enabled alone
+  - Write only agent-task samples/traces; normal tasks remain unaffected
+  - Define failure policy (fail loudly by default to avoid silent trace loss; warning mode only if explicitly documented)
+- **Boundary**:
+  - Trace text/tool logs/judge comments must **not** enter aggregated `process_results` metrics
+  - Focus on observability + export in Phase 3; do not force full multi-turn ReAct scheduling into harness
+  - No semantic changes to existing tasks and no default result-shape changes unless the new feature is explicitly enabled
+
+### 14.3 LLM-as-Judge (offline-testable, real API configurable)
+- **Interface**:
+  - Input: `question` / `model_answer` / `reference` (optional) / `trace` (optional) / rubric
+  - Output: `score` (float 0~1), `passed` (bool by threshold), `comment` (short), `raw_response` or `meta`
+- **Implementation strategy**:
+  - Prefer a generic OpenAI-compatible implementation to cover domestic compatible endpoints (Alibaba Bailian/Zhipu/Moonshot etc.) without provider-specific SDKs in MVP
+  - Pass `api_key`/`base_url`/`model` via env vars or CLI args; never hardcode secrets or print keys in logs
+  - Handle timeout/HTTP errors/non-JSON/bad JSON/out-of-range scores with clear errors or a configurable fallback policy
+- **Testing strategy**:
+  - Unit tests use MockJudge / mocked HTTP; no real network in default tests
+  - Real API is manual smoke only (optional)
+
+### 14.4 Evaluation-flow integration (threshold)
+- **Integration (minimal invasive)**:
+  - Call judge where sample results/traces are available (e.g. after agent sample is built, before trace write), produce `judge.score` and `judge.comment`
+  - Use **`judge_score`** (float 0~1, mean aggregation) as the aggregated metric; `passed` is derived from threshold and is not a default aggregated metric (can add `judge_pass_rate` later if needed)
+- **Threshold and metrics**:
+  - Config example: `judge_threshold=0.7` (CLI arg first; task metadata can be a later extension)
+  - Document comparison rule in code/docs (recommended: `score >= threshold` passes)
+  - Comments go only to trace JSONL / sample `judge` field, never to aggregation
+- **Samples / trace field contract (explicit)**:
+  - **Trace JSONL (`agent_trace_output`)**: keep Phase 2 top-level fields; use `task_score` as canonical task score and also write `score` as legacy alias. Add nested `judge` object:
+    - `judge.score`: judge score (0~1)
+    - `judge.passed`: threshold pass boolean
+    - `judge.threshold`: threshold used (e.g. 0.7)
+    - `judge.comment`: short comment
+    - `judge.model` / `judge.meta` (optional): judge model and metadata
+  - **Harness `log_samples` entries (`results["samples"]`)**: include `judge_score` as the numeric metric only (aggregated). Put full judge details in a non-metric `judge` field on the sample, e.g. `judge.comment/passed/threshold/model`, to avoid mixing text into metrics
+  - `judge.score` (trace) and `judge_score` (metric/sample numeric field) must be consistent; comments never enter `process_results` / aggregation
+- **Failure policy (must be explicit)**:
+  - Recommended default: fail-closed when judge is enabled but call fails
+  - Optional fail-open for debugging only, with explicit marking in output (not default)
+
+### 14.5 Phase 3 test checklist
+- **Trace**:
+  - JSONL write/read roundtrip; new fields do not break old Phase 2 records (including legacy `score` compatibility)
+  - When trace output is enabled, agent eval produces JSONL (dummy LM, no network)
+  - When `log_samples=False` but `agent_trace_output` is enabled, agent trace JSONL is still written
+- **Judge**:
+  - MockJudge returns stable score/comment
+  - OpenAI-compatible client builds requests correctly (HTTP mock)
+  - Timeout/non-200/bad JSON/out-of-range score handling
+- **Integration**:
+  - dummy LM + mock judge runs one agent task; assert numeric metrics include `exact_match` and `judge_score`
+  - Threshold boundary: `0.69 fail / 0.7 pass` (comparison rule documented in code/docs)
+  - Assert judge comment does not enter aggregated metrics
+- **Regression**:
+  - Existing Phase 2 tests still pass
+  - With trace/judge disabled by default, existing non-agent task behavior is unchanged
+
+### 14.6 Phase 3 Definition of Done (DoD)
+- Trace system can auto-persist JSONL in the main evaluation flow behind a flag, compatible with Phase 2 trace structure (including legacy `score`).
+- Agent trace can be written independently when `log_samples=False` (controlled by trace output flag).
+- LLM-as-Judge has a common interface and OpenAI-compatible implementation; MockJudge supports offline tests.
+- Evaluation flow supports judge thresholding (default fail when `score < 0.7`) and emits numeric metric `judge_score`.
+- Judge comments/trace text are not aggregated; failure policy is explicit and tested.
+- New tests pass, and both `docs/PROJECT_PLAN_CN.md` and `docs/PROJECT_PLAN_EN.md` are updated.

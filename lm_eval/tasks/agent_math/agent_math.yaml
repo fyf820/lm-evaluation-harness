@@ -1,0 +1,30 @@
+﻿tag:
+  - agent
+  - math
+task: agent_math
+class: !function utils.AgentMathTask
+dataset_path: json
+dataset_kwargs:
+  data_files:
+    validation: lm_eval/tasks/agent_math/data/validation.jsonl
+output_type: generate_until
+validation_split: validation
+test_split: null
+doc_to_text: "{{question}}"
+doc_to_target: "{{answer}}"
+generation_kwargs:
+  until:
+    - "\nTask:"
+    - "\n\nTask:"
+    - "</s>"
+  do_sample: false
+  temperature: 0.0
+  max_gen_toks: 128
+metric_list:
+  - metric: exact_match
+    aggregation: mean
+    higher_is_better: true
+metadata:
+  version: 0.0
+  max_steps: 4
+  tool_names: ["calculator"]

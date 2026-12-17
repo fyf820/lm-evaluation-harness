@@ -1,0 +1,5 @@
+{"id":"acf_001","question":"Fix the bug so the script prints the sum of 1 through 5.","buggy_code":"total = 0\nfor i in range(1, 5):\n    total += i\nprint(total)","expected_stdout":"15"}
+{"id":"acf_002","question":"Fix the function so it returns the factorial of n and prints factorial(5).","buggy_code":"def factorial(n):\n    if n == 0:\n        return 0\n    return n * factorial(n - 1)\n\nprint(factorial(5))","expected_stdout":"120"}
+{"id":"acf_003","question":"Fix the string formatting so the script prints 'Hello, Ada'.","buggy_code":"name = \"Ada\"\nprint(f\"Hello, {nam}\")","expected_stdout":"Hello, Ada"}
+{"id":"acf_004","question":"Fix the loop so it prints the even numbers from 2 to 6 on separate lines.","buggy_code":"for n in range(2, 7):\n    if n % 2 == 1:\n        print(n)","expected_stdout":"2\n4\n6"}
+{"id":"acf_005","question":"Fix the code so it prints the length of the list.","buggy_code":"items = [\"a\", \"b\", \"c\", \"d\"]\nprint(len(items) - 1)","expected_stdout":"4"}

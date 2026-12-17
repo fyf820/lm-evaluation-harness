@@ -1,0 +1,30 @@
+tag:
+  - agent
+  - code
+task: agent_code_fix
+class: !function utils.AgentCodeFixTask
+dataset_path: json
+dataset_kwargs:
+  data_files:
+    validation: lm_eval/tasks/agent_code_fix/data/validation.jsonl
+output_type: generate_until
+validation_split: validation
+test_split: null
+doc_to_text: "{{question}}\n\n```python\n{{buggy_code}}\n```"
+doc_to_target: "{{expected_stdout}}"
+generation_kwargs:
+  until:
+    - "\nTask:"
+    - "\n\nTask:"
+    - "</s>"
+  do_sample: false
+  temperature: 0.0
+  max_gen_toks: 512
+metric_list:
+  - metric: exact_match
+    aggregation: mean
+    higher_is_better: true
+metadata:
+  version: 0.0
+  max_steps: 4
+  tool_names: ["code_exec"]

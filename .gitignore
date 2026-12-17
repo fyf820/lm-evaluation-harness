@@ -77,3 +77,8 @@ htmlcov/
 
 # Agent tooling
 .claude/settings.local.json
+
+# Local Phase 2 additions
+outputs/
+.env
+.env.*

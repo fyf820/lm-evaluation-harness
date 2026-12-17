@@ -1,0 +1,32 @@
+tag:
+  - agent
+  - qa
+task: agent_doc_qa
+class: !function utils.AgentDocQATask
+dataset_path: json
+dataset_kwargs:
+  data_files:
+    validation: lm_eval/tasks/agent_doc_qa/data/validation.jsonl
+output_type: generate_until
+validation_split: validation
+test_split: null
+doc_to_text: "{{question}}"
+doc_to_target: "{{answer}}"
+generation_kwargs:
+  until:
+    - "\nTask:"
+    - "\n\nTask:"
+    - "</s>"
+  do_sample: false
+  temperature: 0.0
+  max_gen_toks: 64
+metric_list:
+  - metric: exact_match
+    aggregation: mean
+    higher_is_better: true
+metadata:
+  version: 0.0
+  max_steps: 3
+  tool_names: ["web_search"]
+  search_corpus_path: lm_eval/tasks/agent_doc_qa/data/corpus.jsonl
+  top_k: 3

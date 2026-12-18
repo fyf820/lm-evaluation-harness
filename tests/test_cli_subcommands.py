@@ -1265,3 +1265,51 @@ seed: 0
             EvaluatorConfig(
                 tasks=["arc_easy"], seed=[0, "abc", 1234, 1234]
             )._configure()
+
+
+class TestEvaluatorConfigAgentTraceJudge:
+    """Phase 3 agent trace/judge config plumbing."""
+
+    def test_agent_trace_and_judge_defaults(self):
+        from lm_eval.config.evaluate_config import EvaluatorConfig
+
+        cfg = EvaluatorConfig(tasks=["arc_easy"])._configure()
+
+        assert cfg.agent_trace_output is None
+        assert cfg.judge_model is None
+        assert cfg.judge_base_url is None
+        assert cfg.judge_timeout == 30.0
+        assert cfg.judge_threshold == 0.7
+
+    def test_agent_trace_and_judge_from_cli(self):
+        from argparse import Namespace
+
+        from lm_eval.config.evaluate_config import EvaluatorConfig
+
+        ns = Namespace(
+            tasks=["agent_math"],
+            agent_trace_output="outputs/traces.jsonl",
+            judge_model="gpt-4o-mini",
+            judge_base_url="https://example.test/v1",
+            judge_timeout=12.5,
+            judge_threshold=0.8,
+        )
+        cfg = EvaluatorConfig.from_cli(ns)
+
+        assert cfg.agent_trace_output == "outputs/traces.jsonl"
+        assert cfg.judge_model == "gpt-4o-mini"
+        assert cfg.judge_base_url == "https://example.test/v1"
+        assert cfg.judge_timeout == 12.5
+        assert cfg.judge_threshold == 0.8
+
+    def test_invalid_judge_threshold_rejected(self):
+        from lm_eval.config.evaluate_config import EvaluatorConfig
+
+        with pytest.raises(ValueError, match="judge_threshold"):
+            EvaluatorConfig(tasks=["agent_math"], judge_threshold=1.5)._configure()
+
+    def test_invalid_judge_timeout_rejected(self):
+        from lm_eval.config.evaluate_config import EvaluatorConfig
+
+        with pytest.raises(ValueError, match="judge_timeout"):
+            EvaluatorConfig(tasks=["agent_math"], judge_timeout=0)._configure()

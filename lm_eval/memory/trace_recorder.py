@@ -6,6 +6,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from .trace_schema import normalize_trace_record
+
 
 def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
@@ -36,23 +38,35 @@ class TraceRecorder:
         trace: list[dict[str, Any]],
         final_answer: Any = None,
         score: float | int | None = None,
+        task_score: float | int | None = None,
         model_name: str | None = None,
         task_name: str | None = None,
+        doc_id: int | str | None = None,
+        judge: dict[str, Any] | None = None,
         extra: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
+        if task_score is None and score is not None:
+            task_score = score
+        if score is None and task_score is not None:
+            score = task_score
+
         record: dict[str, Any] = {
+            "schema_version": 2,
             "timestamp": _utc_now_iso(),
             "run_id": run_id,
-            "task_id": task_id,
-            "model_name": model_name or self.default_model_name,
             "task_name": task_name or self.default_task_name,
+            "task_id": task_id,
+            "doc_id": doc_id,
+            "model_name": model_name or self.default_model_name,
             "trace": trace,
             "final_answer": final_answer,
-            "score": score,
+            "task_score": task_score,
+            "score": score,  # legacy alias (Phase 2 compat)
+            "judge": judge,
         }
         if extra:
             record["extra"] = extra
-        return record
+        return normalize_trace_record(record)
 
     def save_trace(
         self,
@@ -62,8 +76,11 @@ class TraceRecorder:
         trace: list[dict[str, Any]],
         final_answer: Any = None,
         score: float | int | None = None,
+        task_score: float | int | None = None,
         model_name: str | None = None,
         task_name: str | None = None,
+        doc_id: int | str | None = None,
+        judge: dict[str, Any] | None = None,
         extra: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         record = self.build_record(
@@ -72,8 +89,11 @@ class TraceRecorder:
             trace=trace,
             final_answer=final_answer,
             score=score,
+            task_score=task_score,
             model_name=model_name,
             task_name=task_name,
+            doc_id=doc_id,
+            judge=judge,
             extra=extra,
         )
         with self._path.open("a", encoding="utf-8") as f:
@@ -89,5 +109,5 @@ class TraceRecorder:
                 line = line.strip()
                 if not line:
                     continue
-                records.append(json.loads(line))
+                records.append(normalize_trace_record(json.loads(line)))
         return records

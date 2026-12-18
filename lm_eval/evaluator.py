@@ -7,6 +7,7 @@ import os
 import random
 import time
 from collections import defaultdict
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
@@ -51,6 +52,107 @@ if TYPE_CHECKING:
 eval_logger = logging.getLogger(__name__)
 
 
+def _is_agent_task(task: Any) -> bool:
+    try:
+        from lm_eval.api.agent_task import AgentTaskMixin
+
+        return isinstance(task, AgentTaskMixin)
+    except Exception:
+        return hasattr(task, "init_trace") and hasattr(task, "extract_final_answer")
+
+
+def _resolve_model_name(lm: Any, model: str | None = None) -> str:
+    if isinstance(model, str):
+        return model
+    if hasattr(lm, "model_args") and isinstance(getattr(lm, "model_args"), str):
+        # avoid leaking full args; keep stable identifier only
+        pass
+    if hasattr(lm, "config") and hasattr(lm.config, "_name_or_path"):
+        return str(lm.config._name_or_path)
+    return type(lm).__name__
+
+
+def _extract_sample_prompt(arguments: Any) -> str:
+    if isinstance(arguments, list) and arguments:
+        first = arguments[0]
+        if isinstance(first, (list, tuple)) and first:
+            return str(first[0])
+        if isinstance(first, dict):
+            for key in ("prompt", "query", "input"):
+                if key in first:
+                    return str(first[key])
+        return str(first)
+    return "" if arguments is None else str(arguments)
+
+
+def _extract_model_output_from_request(request: Any) -> str:
+    filtered = getattr(request, "filtered_resps", None)
+    if isinstance(filtered, list) and filtered:
+        v = filtered[0]
+        if isinstance(v, list) and v:
+            return str(v[0])
+        return str(v)
+    resps = getattr(request, "resps", None)
+    if isinstance(resps, list) and resps:
+        v = resps[0]
+        if isinstance(v, list) and v:
+            return str(v[0])
+        return str(v)
+    return ""
+
+
+def _build_agent_trace(
+    task: Any, doc: dict[str, Any], model_output: str, sample_index: int
+) -> list[dict[str, Any]]:
+    final_answer = ""
+    extract = getattr(task, "extract_final_answer", None)
+    if callable(extract):
+        try:
+            final_answer = str(extract(model_output))
+        except Exception:
+            final_answer = str(model_output or "").strip()
+    else:
+        final_answer = str(model_output or "").strip()
+
+    trace: list[dict[str, Any]] = []
+    init_trace = getattr(task, "init_trace", None)
+    if callable(init_trace):
+        try:
+            maybe = init_trace(doc)
+            if isinstance(maybe, list):
+                trace = [dict(step) for step in maybe if isinstance(step, dict)]
+        except Exception:
+            trace = []
+    if not trace:
+        trace = [
+            {
+                "step": 0,
+                "state": "pending",
+                "thought": "Task request constructed by lm_eval.",
+                "tool_call": None,
+                "observation": None,
+                "final": None,
+            }
+        ]
+    trace.append(
+        {
+            "step": len(trace),
+            "state": "finished",
+            "thought": "Model produced final answer.",
+            "tool_call": None,
+            "observation": None,
+            "final": final_answer,
+            "raw_output": model_output,
+            "doc_id": sample_index,
+        }
+    )
+    return trace
+
+
+def _default_judge_run_id() -> str:
+    return f"eval-{int(time.time() * 1000)}"
+
+
 @positional_deprecated
 def simple_evaluate(
     model: str | LM,
@@ -84,6 +186,10 @@ def simple_evaluate(
     fewshot_random_seed: int = DEFAULT_OTHER_SEED,
     confirm_run_unsafe_code: bool = False,
     metadata: dict[str, Any] | None = None,
+    # Phase 3 (14.2/14.4): optional trace/judge hooks. Defaults keep behavior unchanged.
+    agent_trace_output: str | None = None,
+    judge: Any | None = None,
+    judge_threshold: float = 0.7,
 ) -> EvalResults | None:
     """Instantiate and evaluate a model on a list of tasks.
 
@@ -154,6 +260,11 @@ def simple_evaluate(
             as unsafe (e.g. code execution tasks).
         metadata (dict | None): Additional metadata to be added to the task
             manager. Will get passed to the download function of the task.
+        agent_trace_output (str | None): Optional JSONL path for agent trace
+            persistence. Independent of ``log_samples``.
+        judge (Any | None): Optional Judge instance. When provided, agent-task
+            samples are scored and ``judge_score`` is recorded as a numeric metric.
+        judge_threshold (float): Threshold used for judge pass/fail (default 0.7).
 
     Returns:
         dict | None: Dictionary of results, or None if not on rank 0.
@@ -375,6 +486,10 @@ def simple_evaluate(
         fewshot_as_multiturn=fewshot_as_multiturn,
         verbosity=verbosity,
         confirm_run_unsafe_code=confirm_run_unsafe_code,
+        agent_trace_output=agent_trace_output,
+        judge=judge,
+        judge_threshold=judge_threshold,
+        model_name=model if isinstance(model, str) else type(lm).__name__,
     )
     if verbosity is not None:
         setup_logging(verbosity=verbosity)
@@ -441,6 +556,11 @@ def evaluate(
     fewshot_as_multiturn: bool = False,
     verbosity: str = "INFO",
     confirm_run_unsafe_code: bool = False,
+    # Phase 3 (14.2/14.4): optional trace/judge hooks. Defaults keep behavior unchanged.
+    agent_trace_output: str | None = None,
+    judge: Any | None = None,
+    judge_threshold: float = 0.7,
+    model_name: str | None = None,
 ) -> EvalResults | None:
     """Instantiate and evaluate a model on a list of tasks.
 
@@ -505,6 +625,7 @@ def evaluate(
             "task": task_obj,
             "raw_metrics": defaultdict(list),
             "logged_samples": [],
+            "agent_trace_records": [],
         }
         for task_name, task_obj in eval_tasks.items()
     }
@@ -513,6 +634,28 @@ def evaluate(
         for task_obj in eval_tasks.values()
     ):
         raise ValueError("log_samples must be True for 'bypass' metric-only tasks")
+
+    # Phase 3: optional agent trace output + judge scoring (default off).
+    trace_recorder = None
+    trace_output_enabled = bool(agent_trace_output)
+    trace_run_id = _default_judge_run_id() if trace_output_enabled else None
+    resolved_model_name = _resolve_model_name(lm, model_name)
+    if trace_output_enabled and lm.rank == 0:
+        from lm_eval.memory.trace_recorder import TraceRecorder
+
+        out_path = Path(agent_trace_output)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        # Truncate on each evaluate() call to avoid stale mixed-run records.
+        out_path.write_text("", encoding="utf-8")
+        trace_recorder = TraceRecorder(out_path)
+    if judge is not None and not hasattr(judge, "judge"):
+        raise TypeError("judge must provide a .judge(request) method")
+    try:
+        judge_threshold = float(judge_threshold)
+    except Exception as exc:
+        raise ValueError("judge_threshold must be a float between 0 and 1") from exc
+    if not 0.0 <= judge_threshold <= 1.0:
+        raise ValueError("judge_threshold must be between 0 and 1")
 
     # validation checks:
     # 1.are we running code that is marked as unsafe.
@@ -639,8 +782,94 @@ def evaluate(
                 metrics = task.process_results(
                     doc, [req.filtered_resps[filter_key] for req in requests]
                 )
+
+                is_agent = _is_agent_task(task)
+                model_output = ""
+                trace = None
+                judge_result = None
+                target = task.doc_to_target(doc) if (log_samples or trace_recorder or judge is not None) else None
+
+                if is_agent and (log_samples or trace_recorder or judge is not None):
+                    model_output = _extract_model_output_from_request(requests[0]) if requests else ""
+                    trace = _build_agent_trace(task, doc, model_output, int(doc_id_true))
+
+                if is_agent and judge is not None:
+                    from lm_eval.judge.base import JudgeRequest
+
+                    question = ""
+                    doc_to_text = getattr(task, "doc_to_text", None)
+                    if callable(doc_to_text):
+                        try:
+                            question = str(doc_to_text(doc))
+                        except Exception:
+                            question = ""
+                    if not question:
+                        question = _extract_sample_prompt([req.args for req in requests])
+
+                    judge_request = JudgeRequest(
+                        question=question,
+                        model_answer=model_output,
+                        reference=str(target) if target is not None else None,
+                        trace=trace,
+                        rubric=None,
+                    )
+                    judge_result = judge.judge(judge_request)
+                    # numeric metric only; comment stays in judge payload
+                    metrics["judge_score"] = float(judge_result.score)
+
+                if is_agent and trace_output_enabled:
+                    task_score = None
+                    for key in ("exact_match", "acc", "score"):
+                        if key in metrics and isinstance(metrics[key], (int, float)):
+                            task_score = float(metrics[key])
+                            break
+                    judge_payload = None
+                    if judge_result is not None:
+                        if hasattr(judge_result, "to_dict"):
+                            judge_payload = judge_result.to_dict()
+                        elif isinstance(judge_result, dict):
+                            judge_payload = dict(judge_result)
+                        else:
+                            judge_payload = {
+                                "score": float(getattr(judge_result, "score")),
+                                "comment": str(getattr(judge_result, "comment", "")),
+                                "passed": getattr(judge_result, "passed", None),
+                                "threshold": getattr(judge_result, "threshold", None),
+                            }
+                        judge_payload.setdefault("threshold", judge_threshold)
+                        if judge_payload.get("passed") is None and judge_payload.get("score") is not None:
+                            try:
+                                judge_payload["passed"] = float(judge_payload["score"]) >= judge_threshold
+                            except Exception:
+                                pass
+
+                    acc["agent_trace_records"].append(
+                        {
+                            "run_id": trace_run_id or _default_judge_run_id(),
+                            "task_name": task_name,
+                            "task_id": f"{task_name}#{doc_id_true}",
+                            "doc_id": doc_id_true,
+                            "model_name": resolved_model_name,
+                            "trace": trace or [],
+                            "final_answer": (
+                                task.extract_final_answer(model_output)
+                                if hasattr(task, "extract_final_answer")
+                                else model_output
+                            ),
+                            "task_score": task_score,
+                            "judge": judge_payload,
+                            "extra": {
+                                "filter": filter_key,
+                                "metrics": {
+                                    k: v
+                                    for k, v in metrics.items()
+                                    if isinstance(v, (int, float, bool))
+                                },
+                            },
+                        }
+                    )
+
                 if log_samples:
-                    target = task.doc_to_target(doc)
                     example = {
                         "doc_id": doc_id_true,
                         "doc": doc,
@@ -663,6 +892,17 @@ def evaluate(
                         "prompt_hash": hash_string(requests[0].arguments[0]),
                         "target_hash": hash_string(str(target)),
                     }
+                    if is_agent and trace is not None:
+                        example["agent_trace"] = trace
+                        example["agent_final_answer"] = task.extract_final_answer(model_output) if hasattr(task, "extract_final_answer") else model_output
+                    if is_agent and judge_result is not None:
+                        judge_payload = (
+                            judge_result.to_dict() if hasattr(judge_result, "to_dict") else dict(judge_result)
+                        )
+                        judge_payload.setdefault("threshold", judge_threshold)
+                        # keep full judge info here (non-metric); numeric score is also in metrics
+                        example["judge"] = judge_payload
+                        example["judge_score"] = float(judge_payload.get("score", metrics.get("judge_score", 0.0)))
                     example.update(metrics)
                     acc["logged_samples"].append(example)
                 for metric, value in metrics.items():
@@ -700,7 +940,27 @@ def evaluate(
                         )
                     )
 
+        if trace_output_enabled:
+            rank_trace_records = {
+                task_name: acc.get("agent_trace_records", [])
+                for task_name, acc in eval_results_acc.items()
+            }
+            all_trace_records = lm.gather_object(rank_trace_records, dst=0)
+            if RANK == 0:
+                for task_name, acc in eval_results_acc.items():
+                    acc["agent_trace_records"] = list(
+                        itertools.chain.from_iterable(
+                            rank_data.get(task_name, [])
+                            for rank_data in all_trace_records  # type: ignore
+                        )
+                    )
+
     if RANK == 0:
+        if trace_recorder is not None:
+            for task_name, acc in eval_results_acc.items():
+                for record in acc.get("agent_trace_records", []):
+                    trace_recorder.save_trace(**record)
+
         res = _process_results(eval_results_acc, groups, bootstrap_iters)
 
         samples = None

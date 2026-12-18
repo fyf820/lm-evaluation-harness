@@ -127,6 +127,30 @@ class EvaluatorConfig:
             "help": "Only save model outputs, don't evaluate metrics. Use with log_samples."
         },
     )
+    agent_trace_output: str | None = field(
+        default=None,
+        metadata={
+            "help": "Optional JSONL path for agent traces. Independent of --log_samples."
+        },
+    )
+    judge_model: str | None = field(
+        default=None,
+        metadata={
+            "help": "Optional OpenAI-compatible judge model name. Enables judge_score for agent tasks."
+        },
+    )
+    judge_base_url: str | None = field(
+        default=None,
+        metadata={"help": "Optional base URL for OpenAI-compatible judge API."},
+    )
+    judge_timeout: float = field(
+        default=30.0,
+        metadata={"help": "Timeout in seconds for judge API calls."},
+    )
+    judge_threshold: float = field(
+        default=0.7,
+        metadata={"help": "Judge pass threshold; score >= threshold passes."},
+    )
 
     # Chat and instruction handling
     system_instruction: str | None = field(
@@ -371,6 +395,21 @@ class EvaluatorConfig:
         # samples and limit are mutually exclusive
         if self.samples and self.limit is not None:
             raise ValueError("If --samples is not None, then --limit must be None.")
+
+        if self.judge_model is not None and not str(self.judge_model).strip():
+            raise ValueError("judge_model must not be empty when provided.")
+        try:
+            self.judge_timeout = float(self.judge_timeout)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("judge_timeout must be a positive number") from exc
+        if self.judge_timeout <= 0:
+            raise ValueError("judge_timeout must be a positive number")
+        try:
+            self.judge_threshold = float(self.judge_threshold)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("judge_threshold must be between 0 and 1") from exc
+        if not 0.0 <= self.judge_threshold <= 1.0:
+            raise ValueError("judge_threshold must be between 0 and 1")
 
         return self
 

@@ -264,11 +264,13 @@ class AgentTaskMixin:
         from lm_eval.api.metrics import mean
         return {
             "exact_match": mean,
+            "judge_score": mean,
         }
 
     def higher_is_better(self):
         return {
             "exact_match": True,
+            "judge_score": True,
         }
 
     @staticmethod

@@ -183,6 +183,13 @@ class Run(SubCommand):
             help="Save all model outputs and documents for post-hoc analysis",
         )
         data_group.add_argument(
+            "--agent_trace_output",
+            default=None,
+            type=str,
+            metavar="<path>",
+            help="Write agent traces to JSONL (independent of --log_samples)",
+        )
+        data_group.add_argument(
             "--samples",
             "-E",
             default=None,
@@ -230,6 +237,37 @@ class Run(SubCommand):
             default=argparse.SUPPRESS,
             metavar="<bool>",
             help="Use fewshot as multi-turn conversation. Auto-enabled with --apply_chat_template. Use 'false' to disable.",
+        )
+
+        # Agent trace / judge (Phase 3, optional)
+        agent_group = self._parser.add_argument_group("agent trace and judge")
+        agent_group.add_argument(
+            "--judge_model",
+            type=str,
+            default=None,
+            metavar="<model>",
+            help="OpenAI-compatible judge model (enables judge_score for agent tasks)",
+        )
+        agent_group.add_argument(
+            "--judge_base_url",
+            type=str,
+            default=None,
+            metavar="<url>",
+            help="Base URL for OpenAI-compatible judge API",
+        )
+        agent_group.add_argument(
+            "--judge_timeout",
+            type=float,
+            default=None,
+            metavar="<seconds>",
+            help="Judge API timeout in seconds (default: 30)",
+        )
+        agent_group.add_argument(
+            "--judge_threshold",
+            type=float,
+            default=None,
+            metavar="<0-1>",
+            help="Judge pass threshold (default: 0.7; pass when score >= threshold)",
         )
 
         # Task Management
@@ -412,6 +450,17 @@ class Run(SubCommand):
             eval_logger.info("Including path: %s", cfg.include_path)
         eval_logger.info("Selected Tasks: %s", cfg.tasks)
 
+        judge = None
+        if cfg.judge_model:
+            from lm_eval.judge.openai_compatible import OpenAICompatibleJudge
+
+            judge = OpenAICompatibleJudge(
+                model=cfg.judge_model,
+                base_url=cfg.judge_base_url,
+                timeout=cfg.judge_timeout,
+                threshold=cfg.judge_threshold,
+            )
+
         # Run evaluation
         results = simple_evaluate(
             model=cfg.model,
@@ -448,6 +497,9 @@ class Run(SubCommand):
             fewshot_random_seed=cfg.seed[3] if cfg.seed else None,
             confirm_run_unsafe_code=cfg.confirm_run_unsafe_code,
             metadata=cfg.metadata,
+            agent_trace_output=cfg.agent_trace_output,
+            judge=judge,
+            judge_threshold=cfg.judge_threshold,
         )
 
         # Process results

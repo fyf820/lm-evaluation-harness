@@ -297,7 +297,7 @@ Based on a repository scan (excluding `.venv`/`.git`):
 
 1. Phase 1 wrap-up (optional): with network/proxy or a usable HF mirror, re-run `lm-eval run --model hf --model_args pretrained=gpt2 --tasks hellaswag --limit 10` and record results alongside the local `scripts/local_demo_eval.py` flow.
 2. Phase 2 completed: `AgentTask` lives at `lm_eval/api/agent_task.py` and follows Section 10 notes (especially `Instance.repeats` and numeric-only `process_results`); see 13.8.
-3. Next Phase 3: trace integration and LLM-as-Judge; long-term regression detection remains in Phase 5, starting with local JSON/CSV history via `scripts/check_regression.py`.
+3. Phase 3 in progress: 14.1 (Judge/Trace schema scaffolding) is done and pushed; 14.2 (optional trace persistence in main flow + CLI/config plumbing) is implemented locally with targeted tests passing (see 14.7). Next: finish 14.4/14.5 (judge integration edge/failure-policy tests, docs, regression). Long-term regression detection remains in Phase 5.
 
 ---
 
@@ -522,3 +522,30 @@ Each task should provide a few sample docs (inline YAML or task dir), clear `doc
 - Evaluation flow supports judge thresholding (default fail when `score < 0.7`) and emits numeric metric `judge_score`.
 - Judge comments/trace text are not aggregated; failure policy is explicit and tested.
 - New tests pass, and both `docs/PROJECT_PLAN_CN.md` and `docs/PROJECT_PLAN_EN.md` are updated.
+
+
+### 14.7 Phase 3 Progress Record (2026-12-17, local in-progress)
+
+- **14.1 (completed and pushed)**
+  - Commit `9ac05bb7` (verified on `origin/main`): added `lm_eval/judge/*`, `lm_eval/memory/trace_schema.py`, `scripts/run_agent_judge_demo.py`, and 3 test files; updated `docs/PROJECT_PLAN_CN/EN.md` with Phase 3 sections 14.1-14.6.
+
+- **14.2 Trace main-flow integration (implemented locally, not committed/pushed yet)**
+  - `lm_eval/memory/trace_recorder.py`: Phase 3-compatible fields (`schema_version`, canonical `task_score` + legacy `score` alias, `doc_id`, `judge`); `load_traces()` normalizes legacy Phase 2 records.
+  - `lm_eval/evaluator.py` / `simple_evaluate` / `evaluate`: added optional `agent_trace_output`, `judge`, `judge_threshold`, `model_name` (default off); `agent_trace_output` is independent of `log_samples` (trace JSONL can be written when `log_samples=False`); only agent samples emit traces; trace records are gathered and written on rank 0.
+  - `lm_eval/config/evaluate_config.py` + `lm_eval/_cli/run.py`: added/plumbed `--agent_trace_output`, `--judge_model`, `--judge_base_url`, `--judge_timeout`, `--judge_threshold`.
+  - `lm_eval/api/agent_task.py`: aggregation declares `judge_score` (mean, higher_is_better=True) so judge-enabled runs emit numeric aggregated score.
+
+- **14.4 Judge integration (basic implementation locally, edges still pending)**
+  - Evaluator can optionally call a judge on agent samples and record numeric metric `judge_score` (mean aggregation); full judge details go to sample `judge` field and trace JSONL `judge` object; `comment` is not aggregated.
+  - Threshold rule is `score >= threshold` (default `0.7`); `judge_score` matches trace `judge.score`.
+  - Failure policy is currently fail-closed (judge exceptions propagate; no silent swallow). No explicit fail-open mode yet (if added later, it must be documented/flagged).
+
+- **Tests (local verification)**
+  - `tests/test_trace_recorder.py tests/test_trace_schema_or_recorder.py tests/test_judge_mock.py tests/test_judge_openai_compatible.py`: `11 passed`
+  - `tests/test_agent_task_scaffold.py tests/test_agent_code_fix_task.py tests/test_agent_doc_qa_task.py tests/test_agent_tools.py`: `17 passed` (TaskManager scan is slow locally)
+  - `tests/test_agent_trace_integration.py`: `3 passed` (covers `log_samples=False` + `agent_trace_output` persistence; `judge_score` aggregation and comment excluded from metrics; judge fail-closed)
+  - `tests/test_cli_subcommands.py -k "agent_trace or judge"`: `4 passed`
+
+- **Current boundary / next**
+  - 14.2/14.4 code and tests are still in the local working directory (not committed/pushed).
+  - Still needed: CLI end-to-end smoke (`--agent_trace_output` / `--judge_model`), decide/document fail-open (default remains fail-closed), and finalize Phase 3 DoD regression/commit/push record.

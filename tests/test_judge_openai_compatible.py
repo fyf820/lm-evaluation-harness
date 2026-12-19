@@ -101,3 +101,15 @@ def test_openai_compatible_bad_json_and_out_of_range(monkeypatch):
     )
     with pytest.raises(JudgeError, match="\\[0, 1\\]"):
         judge.judge(JudgeRequest(question="q", model_answer="a"))
+
+
+def test_openai_compatible_timeout(monkeypatch):
+    def fake_urlopen(req, timeout=None):
+        raise TimeoutError("timed out")
+
+    monkeypatch.setattr(
+        "lm_eval.judge.openai_compatible.urllib.request.urlopen", fake_urlopen
+    )
+    judge = OpenAICompatibleJudge(model="judge-model", api_key="test-key", timeout=0.1)
+    with pytest.raises(JudgeError, match="timed out"):
+        judge.judge(JudgeRequest(question="q", model_answer="a"))

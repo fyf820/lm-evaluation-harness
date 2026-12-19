@@ -297,7 +297,7 @@ Based on a repository scan (excluding `.venv`/`.git`):
 
 1. Phase 1 wrap-up (optional): with network/proxy or a usable HF mirror, re-run `lm-eval run --model hf --model_args pretrained=gpt2 --tasks hellaswag --limit 10` and record results alongside the local `scripts/local_demo_eval.py` flow.
 2. Phase 2 completed: `AgentTask` lives at `lm_eval/api/agent_task.py` and follows Section 10 notes (especially `Instance.repeats` and numeric-only `process_results`); see 13.8.
-3. Phase 3 in progress: 14.1 (Judge/Trace schema scaffolding) is done and pushed; 14.2 (optional trace persistence in main flow + CLI/config plumbing) is implemented locally with targeted tests passing (see 14.7). Next: finish 14.4/14.5 (judge integration edge/failure-policy tests, docs, regression). Long-term regression detection remains in Phase 5.
+3. Phase 3: 14.1 (Judge/Trace schema scaffolding) and 14.2/14.4 (optional trace persistence, CLI/config plumbing, judge integration) are committed and pushed (`9ac05bb7`, `10f3c489`). Section 14.8 gap closure (regression tests, cloud smoke, usage docs) is complete locally, pending commit/push. Long-term regression detection remains in Phase 5.
 
 ---
 
@@ -524,28 +524,57 @@ Each task should provide a few sample docs (inline YAML or task dir), clear `doc
 - New tests pass, and both `docs/PROJECT_PLAN_CN.md` and `docs/PROJECT_PLAN_EN.md` are updated.
 
 
-### 14.7 Phase 3 Progress Record (2026-12-17, local in-progress)
+### 14.7 Phase 3 Progress Record (2026-12-17, updated 2026-12-18)
 
 - **14.1 (completed and pushed)**
   - Commit `9ac05bb7` (verified on `origin/main`): added `lm_eval/judge/*`, `lm_eval/memory/trace_schema.py`, `scripts/run_agent_judge_demo.py`, and 3 test files; updated `docs/PROJECT_PLAN_CN/EN.md` with Phase 3 sections 14.1-14.6.
 
-- **14.2 Trace main-flow integration (implemented locally, not committed/pushed yet)**
+- **14.2 Trace main-flow integration (completed and pushed: `10f3c489`)**
   - `lm_eval/memory/trace_recorder.py`: Phase 3-compatible fields (`schema_version`, canonical `task_score` + legacy `score` alias, `doc_id`, `judge`); `load_traces()` normalizes legacy Phase 2 records.
   - `lm_eval/evaluator.py` / `simple_evaluate` / `evaluate`: added optional `agent_trace_output`, `judge`, `judge_threshold`, `model_name` (default off); `agent_trace_output` is independent of `log_samples` (trace JSONL can be written when `log_samples=False`); only agent samples emit traces; trace records are gathered and written on rank 0.
   - `lm_eval/config/evaluate_config.py` + `lm_eval/_cli/run.py`: added/plumbed `--agent_trace_output`, `--judge_model`, `--judge_base_url`, `--judge_timeout`, `--judge_threshold`.
   - `lm_eval/api/agent_task.py`: aggregation declares `judge_score` (mean, higher_is_better=True) so judge-enabled runs emit numeric aggregated score.
 
-- **14.4 Judge integration (basic implementation locally, edges still pending)**
+- **14.4 Judge integration (completed and pushed: `10f3c489`; edge tests in 14.8)**
   - Evaluator can optionally call a judge on agent samples and record numeric metric `judge_score` (mean aggregation); full judge details go to sample `judge` field and trace JSONL `judge` object; `comment` is not aggregated.
   - Threshold rule is `score >= threshold` (default `0.7`); `judge_score` matches trace `judge.score`.
   - Failure policy is currently fail-closed (judge exceptions propagate; no silent swallow). No explicit fail-open mode yet (if added later, it must be documented/flagged).
 
 - **Tests (local verification)**
-  - `tests/test_trace_recorder.py tests/test_trace_schema_or_recorder.py tests/test_judge_mock.py tests/test_judge_openai_compatible.py`: `11 passed`
+  - `tests/test_trace_recorder.py tests/test_trace_schema_or_recorder.py tests/test_judge_mock.py tests/test_judge_openai_compatible.py`: `12 passed`
   - `tests/test_agent_task_scaffold.py tests/test_agent_code_fix_task.py tests/test_agent_doc_qa_task.py tests/test_agent_tools.py`: `17 passed` (TaskManager scan is slow locally)
-  - `tests/test_agent_trace_integration.py`: `3 passed` (covers `log_samples=False` + `agent_trace_output` persistence; `judge_score` aggregation and comment excluded from metrics; judge fail-closed)
-  - `tests/test_cli_subcommands.py -k "agent_trace or judge"`: `4 passed`
+  - `tests/test_agent_trace_integration.py`: `8 passed` (includes 14.8 regressions; see 14.8)
+  - `tests/test_cli_subcommands.py -k "agent_trace or judge"`: `5 passed`
 
-- **Current boundary / next**
-  - 14.2/14.4 code and tests are still in the local working directory (not committed/pushed).
-  - Still needed: CLI end-to-end smoke (`--agent_trace_output` / `--judge_model`), decide/document fail-open (default remains fail-closed), and finalize Phase 3 DoD regression/commit/push record.
+- **Current status / next (updated 2026-12-18)**
+  - 14.2/14.4 code and tests are committed and pushed: `10f3c489` (verified on `origin/main`).
+  - CLI end-to-end smoke is complete: independent `--agent_trace_output` persistence and real OpenAI-compatible judge calls (local mock HTTP + OpenRouter free models) both pass.
+  - Fail-open is explicitly out of Phase 3 scope: judge stays fail-closed and exceptions propagate.
+  - Section 14.8 test/doc additions are still in the local working directory, pending commit/push.
+
+
+### 14.8 Phase 3 Acceptance Gap Closure (2026-12-18, local)
+
+- **14.4/14.5 gap closure (done)**
+  - Added regression coverage: when `agent_trace_output`/judge config is enabled, **non-agent tasks are not judged** and produce no agent trace records (`tests/test_agent_trace_integration.py`, including a genuine non-agent `Task` regression).
+  - Added CLI wiring test: `run` builds `OpenAICompatibleJudge` and passes `agent_trace_output/judge/judge_threshold` into `simple_evaluate` (`tests/test_cli_subcommands.py`).
+  - Added a local OpenAI-compatible **end-to-end smoke test** (local HTTP server + `OpenAICompatibleJudge` + `simple_evaluate`) verifying aggregated `judge_score` and trace JSONL `judge` fields.
+  - Added unit coverage for judge timeout errors and for trace write failures not being silently swallowed.
+
+- **Cloud smoke (OpenRouter free models, verified)**
+  - The same free model acted as both evaluated model and judge, exercising Phase 2 (agent task) and Phase 3 (judge) end to end.
+  - Working models: `nvidia/nemotron-3.5-super-vl:free` (`agent_math`, `exact_match`/`judge_score` both 0.6667), `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free` (`agent_doc_qa`, both 1.0), `recursive/flint-v1.1:free` (`agent_math`, both 0.5, needs `--judge_timeout 120`).
+  - Phase 2 evaluated model uses `openai-completions` + `tokenizer_backend=None` (OpenRouter supports `/v1/completions`); judge uses `OpenAICompatibleJudge` + `/v1/chat/completions`.
+  - Excluded: `google/gemma-4-*:free` (region restriction / rate limit), `~z-ai/glm-latest:free` (upstream 429), `nvidia/nemotron-3-ultra-550b-a55b:free` (non-choices error payload after timeout), `nvidia/nemotron-3.5-lightning:free` (reasoning model, empty `text` within `max_gen_toks=128`).
+  - Summary: `outputs/cloud_llm_smoke_summary.md`; see `docs/PHASE3_TRACE_JUDGE_USAGE.md` for commands.
+
+- **Verification (passed)**
+  - `pytest tests/test_trace_recorder.py tests/test_trace_schema_or_recorder.py tests/test_judge_mock.py tests/test_judge_openai_compatible.py -q` (12 passed)
+  - `pytest tests/test_agent_trace_integration.py tests/test_cli_subcommands.py -k "agent_trace or judge or wires_judge_and_agent_trace" -q` (13 passed, 86 deselected)
+  - `pytest tests/test_judge_openai_compatible.py tests/test_agent_trace_integration.py tests/test_trace_recorder.py tests/test_trace_schema_or_recorder.py tests/test_judge_mock.py -q` (20 passed)
+  - `pytest tests/test_agent_task_scaffold.py tests/test_agent_code_fix_task.py tests/test_agent_doc_qa_task.py tests/test_agent_tools.py -q` (17 passed, Phase 2 regression)
+
+- **Remaining boundaries (explicit)**
+  - Judge stays **fail-closed** (exceptions propagate); no fail-open mode in Phase 3. `passed` is not a default aggregate metric.
+  - Real cloud smoke requires a local API key/network; automated tests use local mock HTTP only.
+  - Full multi-turn ReAct orchestration, Mem0/Qdrant, CI regression gating and dashboards are out of Phase 3 scope.

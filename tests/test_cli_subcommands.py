@@ -307,6 +307,11 @@ class TestRunCommand:
         mock_cfg_instance.num_fewshot = 0
         mock_cfg_instance.batch_size = 1
         mock_cfg_instance.log_samples = False
+        mock_cfg_instance.agent_trace_output = None
+        mock_cfg_instance.judge_model = None
+        mock_cfg_instance.judge_base_url = None
+        mock_cfg_instance.judge_timeout = 30.0
+        mock_cfg_instance.judge_threshold = 0.7
         mock_cfg_instance.process_tasks.return_value = MagicMock()
         mock_config.from_cli.return_value = mock_cfg_instance
 
@@ -332,6 +337,88 @@ class TestRunCommand:
         mock_config.from_cli.assert_called_once()
         mock_simple_evaluate.assert_called_once()
         mock_make_table.assert_called_once()
+
+    @patch("lm_eval.simple_evaluate")
+    @patch("lm_eval.config.evaluate_config.EvaluatorConfig")
+    @patch("lm_eval.loggers.EvaluationTracker")
+    @patch("lm_eval.utils.make_table")
+    @patch("lm_eval.judge.openai_compatible.OpenAICompatibleJudge")
+    def test_run_command_wires_judge_and_agent_trace(
+        self,
+        mock_judge_cls,
+        mock_make_table,
+        mock_tracker,
+        mock_config,
+        mock_simple_evaluate,
+    ):
+        """CLI should construct judge and pass trace/judge args to simple_evaluate."""
+        parser = argparse.ArgumentParser()
+        subparsers = parser.add_subparsers()
+        run_cmd = Run.create(subparsers)
+
+        mock_cfg_instance = MagicMock()
+        mock_cfg_instance.wandb_args = None
+        mock_cfg_instance.trackio_args = None
+        mock_cfg_instance.output_path = None
+        mock_cfg_instance.hf_hub_log_args = {}
+        mock_cfg_instance.include_path = None
+        mock_cfg_instance.tasks = ["agent_math"]
+        mock_cfg_instance.model = "dummy"
+        mock_cfg_instance.model_args = {}
+        mock_cfg_instance.gen_kwargs = {}
+        mock_cfg_instance.limit = 2
+        mock_cfg_instance.samples = None
+        mock_cfg_instance.num_fewshot = None
+        mock_cfg_instance.batch_size = 1
+        mock_cfg_instance.max_batch_size = None
+        mock_cfg_instance.device = None
+        mock_cfg_instance.use_cache = None
+        mock_cfg_instance.cache_requests = {}
+        mock_cfg_instance.check_integrity = False
+        mock_cfg_instance.write_out = False
+        mock_cfg_instance.log_samples = False
+        mock_cfg_instance.system_instruction = None
+        mock_cfg_instance.apply_chat_template = False
+        mock_cfg_instance.fewshot_as_multiturn = False
+        mock_cfg_instance.verbosity = "INFO"
+        mock_cfg_instance.predict_only = False
+        mock_cfg_instance.seed = [0, 1234, 1234, 1234]
+        mock_cfg_instance.confirm_run_unsafe_code = False
+        mock_cfg_instance.metadata = {}
+        mock_cfg_instance.agent_trace_output = "outputs/traces.jsonl"
+        mock_cfg_instance.judge_model = "fake-judge"
+        mock_cfg_instance.judge_base_url = "http://127.0.0.1:9999/v1"
+        mock_cfg_instance.judge_timeout = 12.0
+        mock_cfg_instance.judge_threshold = 0.8
+        mock_cfg_instance.process_tasks.return_value = MagicMock()
+        mock_config.from_cli.return_value = mock_cfg_instance
+
+        fake_judge = object()
+        mock_judge_cls.return_value = fake_judge
+        mock_simple_evaluate.return_value = {
+            "results": {"agent_math": {"exact_match,none": 1.0, "judge_score,none": 0.9}},
+            "config": {"batch_sizes": [1]},
+            "configs": {"agent_math": {}},
+            "versions": {"agent_math": "1.0"},
+            "n-shot": {"agent_math": 0},
+        }
+        mock_make_table.return_value = "| Task | Result |"
+
+        args = parser.parse_args(["run", "--model", "dummy", "--tasks", "agent_math"])
+        with patch("builtins.print"):
+            run_cmd._execute(args)
+
+        mock_judge_cls.assert_called_once_with(
+            model="fake-judge",
+            base_url="http://127.0.0.1:9999/v1",
+            timeout=12.0,
+            threshold=0.8,
+        )
+        kwargs = mock_simple_evaluate.call_args.kwargs
+        assert kwargs["agent_trace_output"] == "outputs/traces.jsonl"
+        assert kwargs["judge"] is fake_judge
+        assert kwargs["judge_threshold"] == 0.8
+
 
 
 class TestValidateCommand:

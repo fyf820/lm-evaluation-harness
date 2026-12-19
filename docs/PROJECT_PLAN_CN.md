@@ -297,7 +297,7 @@ lm-eval --help
 
 1. Phase 1 收尾（可选）：在可联网/有代理或可用 HF 镜像时，补跑 `lm-eval run --model hf --model_args pretrained=gpt2 --tasks hellaswag --limit 10`，并记录结果（与本地 `scripts/local_demo_eval.py` 的流程对比）。  
 2. Phase 2 已完成：`AgentTask` 落在 `lm_eval/api/agent_task.py`，并遵守第 10 节注意事项（尤其是 `Instance.repeats` 与 `process_results` 只返回数值指标）；当前状态见 13.8。  
-3. Phase 3 进行中：14.1（Judge/Trace schema 脚手架）已完成并推送；14.2（Trace 主流程可选落盘 + CLI/config 透传）已在本地接入并通过定向测试（见 14.7）。下一步继续补 14.4/14.5（judge 接入评测主流程的边界/失败策略测试、文档与回归补齐）。长期记忆退步检测仍按计划放在 Phase 5。
+3. Phase 3：14.1（Judge/Trace schema 脚手架）与 14.2/14.4（Trace 主流程可选落盘、CLI/config 透传、Judge 接入）已提交并推送（`9ac05bb7`、`10f3c489`）；14.8 验收补齐（回归测试、云端 smoke、使用文档）已在本地完成，待确认后提交/推送。长期记忆退步检测仍按计划放在 Phase 5。
 
 ---
 
@@ -526,28 +526,57 @@ lm-eval --help
 - 新增测试通过，`docs/PROJECT_PLAN_CN.md` 与 `docs/PROJECT_PLAN_EN.md` 同步更新。
 
 
-### 14.7 Phase 3 实际进度记录（2026-12-17，本地进行中）
+### 14.7 Phase 3 实际进度记录（2026-12-17，2026-12-18 更新）
 
 - **14.1（已完成并推送）**
   - commit `9ac05bb7`（`origin/main` 已验证）：新增 `lm_eval/judge/*`、`lm_eval/memory/trace_schema.py`、`scripts/run_agent_judge_demo.py` 及 3 个测试文件；`docs/PROJECT_PLAN_CN/EN.md` 补充了 Phase 3 14.1-14.6 规划。
 
-- **14.2 Trace 主流程接入（本地已实现，待提交/推送）**
+- **14.2 Trace 主流程接入（已完成并推送：`10f3c489`）**
   - `lm_eval/memory/trace_recorder.py`：兼容 Phase 3 字段（`schema_version`、`task_score` 规范字段 + `score` legacy alias、`doc_id`、`judge`）；`load_traces()` 读取旧 Phase 2 记录时自动补齐 alias。
   - `lm_eval/evaluator.py` / `simple_evaluate` / `evaluate`：新增可选参数 `agent_trace_output`、`judge`、`judge_threshold`、`model_name`（默认关闭）；`agent_trace_output` 独立于 `log_samples`，`log_samples=False` 时也可写 agent trace JSONL；仅 agent 样本写 trace；trace 在 rank 0 汇总后落盘。
   - `lm_eval/config/evaluate_config.py` + `lm_eval/_cli/run.py`：新增并透传 `--agent_trace_output`、`--judge_model`、`--judge_base_url`、`--judge_timeout`、`--judge_threshold`。
   - `lm_eval/api/agent_task.py`：聚合声明补充 `judge_score`（mean，higher_is_better=True），供启用 judge 时输出数值聚合指标。
 
-- **14.4 Judge 接入（本地已实现基础版，待继续补边界）**
+- **14.4 Judge 接入（已完成并推送：`10f3c489`；边界测试见 14.8）**
   - evaluator 在 agent 样本上可选调用 judge，写入数值 metric `judge_score`（mean 聚合）；完整 judge 信息写入样本 `judge` 字段与 trace JSONL `judge` 对象；`comment` 不进入聚合指标。
   - 阈值边界按 `score >= threshold` 判定（默认 `0.7`）；`judge_score` 数值与 trace 中 `judge.score` 一致。
   - 失败策略当前为 fail-closed（judge 调用异常直接向上抛出，不静默吞掉）；尚未提供显式 fail-open 开关（如后续支持需文档/参数明确标记）。
 
 - **测试（本地验证）**
-  - `tests/test_trace_recorder.py tests/test_trace_schema_or_recorder.py tests/test_judge_mock.py tests/test_judge_openai_compatible.py`：`11 passed`
+  - `tests/test_trace_recorder.py tests/test_trace_schema_or_recorder.py tests/test_judge_mock.py tests/test_judge_openai_compatible.py`：`12 passed`
   - `tests/test_agent_task_scaffold.py tests/test_agent_code_fix_task.py tests/test_agent_doc_qa_task.py tests/test_agent_tools.py`：`17 passed`（TaskManager 扫描较慢）
-  - `tests/test_agent_trace_integration.py`：`3 passed`（覆盖 `log_samples=False` + `agent_trace_output` 落盘；`judge_score` 聚合与 comment 不进 metrics；judge fail-closed）
-  - `tests/test_cli_subcommands.py -k "agent_trace or judge"`：`4 passed`
+  - `tests/test_agent_trace_integration.py`：`8 passed`（含 14.8 新增回归，详见 14.8）
+  - `tests/test_cli_subcommands.py -k "agent_trace or judge"`：`5 passed`
 
-- **当前边界 / 下一步**
-  - 14.2/14.4 代码与测试仍在本地工作目录，尚未提交/推送。
-  - 仍需补：CLI 实际运行 smoke（`--agent_trace_output` / `--judge_model` 端到端）、确认是否需要 fail-open（默认保持 fail-closed）、补齐 Phase 3 DoD 的最终回归记录与提交/推送。
+- **当前状态 / 下一步（2026-12-18 更新）**
+  - 14.2/14.4 代码与测试已提交并推送：`10f3c489`（`origin/main` 已验证）。
+  - CLI 端到端 smoke 已完成：`--agent_trace_output` 独立落盘、真实 OpenAI-compatible judge 调用（本地 mock HTTP + OpenRouter 免费模型）均已跑通。
+  - fail-open 明确不在 Phase 3 范围：保持 fail-closed，judge 异常直接向上抛出。
+  - 14.8 的补齐测试/文档仍在本地工作目录，待确认后提交/推送。
+
+
+### 14.8 Phase 3 验收补齐记录（2026-12-18，本地）
+
+- **14.4/14.5 补齐项（已做）**
+  - 新增回归测试：启用 `agent_trace_output`/judge 时，**非 agent 任务不触发 judge**、不写 agent trace 记录（`tests/test_agent_trace_integration.py`，含真实非 agent `Task` 回归）。
+  - 新增 CLI wiring 测试：`run` 子命令构造 `OpenAICompatibleJudge`，并将 `agent_trace_output/judge/judge_threshold` 透传给 `simple_evaluate`（`tests/test_cli_subcommands.py`）。
+  - 新增本地 OpenAI-compatible **端到端 smoke 测试**（本地 HTTP server + `OpenAICompatibleJudge` + `simple_evaluate`），验证聚合 `judge_score` 与 trace JSONL 的 `judge` 字段一致。
+  - 补齐 judge 超时异常单测与 trace 写盘失败不静默吞掉的单测。
+
+- **云端 smoke（OpenRouter 免费模型，实测通过）**
+  - 同一个免费模型同时作为被测模型与 judge，跑通 Phase 2（agent 任务）+ Phase 3（judge）完整链路。
+  - 可用模型：`nvidia/nemotron-3.5-super-vl:free`（`agent_math`，`exact_match`/`judge_score` 均 0.6667）、`nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free`（`agent_doc_qa`，均 1.0）、`recursive/flint-v1.1:free`（`agent_math`，均 0.5，需 `--judge_timeout 120`）。
+  - Phase 2 被测模型走 `openai-completions` + `tokenizer_backend=None`（OpenRouter 支持 `/v1/completions`）；judge 走 `OpenAICompatibleJudge` + `/v1/chat/completions`。
+  - 排除项：`google/gemma-4-*:free`（地区限制/限流）、`~z-ai/glm-latest:free`（上游 429）、`nvidia/nemotron-3-ultra-550b-a55b:free`（超时后返回非 choices 负载）、`nvidia/nemotron-3.5-lightning:free`（推理模型，`max_gen_toks=128` 内 `text` 为空）。
+  - 汇总文件：`outputs/cloud_llm_smoke_summary.md`；详细用法见 `docs/PHASE3_TRACE_JUDGE_USAGE.md`。
+
+- **本次验证（通过）**
+  - `pytest tests/test_trace_recorder.py tests/test_trace_schema_or_recorder.py tests/test_judge_mock.py tests/test_judge_openai_compatible.py -q`（12 passed）
+  - `pytest tests/test_agent_trace_integration.py tests/test_cli_subcommands.py -k "agent_trace or judge or wires_judge_and_agent_trace" -q`（13 passed, 86 deselected）
+  - `pytest tests/test_judge_openai_compatible.py tests/test_agent_trace_integration.py tests/test_trace_recorder.py tests/test_trace_schema_or_recorder.py tests/test_judge_mock.py -q`（20 passed）
+  - `pytest tests/test_agent_task_scaffold.py tests/test_agent_code_fix_task.py tests/test_agent_doc_qa_task.py tests/test_agent_tools.py -q`（17 passed，Phase 2 回归）
+
+- **仍保留的边界（明确）**
+  - Judge **fail-closed**（异常直接抛出），Phase 3 不提供 fail-open 开关；`passed` 不单独作为默认聚合指标。
+  - 真实云端 smoke 需本地 API key/网络；自动化单测只用本地 mock HTTP。
+  - 完整多轮 ReAct 调度、Mem0/Qdrant、CI 回归阻断与 dashboard 不在 Phase 3 范围。

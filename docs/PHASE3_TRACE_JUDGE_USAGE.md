@@ -70,6 +70,21 @@ Notes:
 - `--judge_timeout` defaults to 30s; some free models need 120s.
 - For local free testing, an OpenAI-compatible local server (e.g. Ollama at `http://localhost:11434/v1`) works if the model returns judge JSON.
 
+## Automated real-API integration test (optional)
+
+When `.env` contains a real OpenRouter key (`OPENAI_API_KEY`) and optional `OPENAI_BASE_URL`, you can run the real cloud-boundary tests:
+
+```powershell
+# uses .env automatically (does not override already-set env vars)
+.\.venv\Scripts\python.exe -m pytest tests/test_openrouter_integration.py -q
+```
+
+Notes:
+- Markers: `network`, `openrouter` (select with `-m openrouter`).
+- Auto-skips when the key is missing/placeholder, when `SKIP_OPENROUTER_TESTS=1`, or on transient OpenRouter errors (429/5xx/timeout/rate limit).
+- Override the judge model with `OPENROUTER_JUDGE_MODEL` (default: `nvidia/nemotron-3.5-super-vl:free`).
+- These tests exercise the real OpenAI-compatible judge path; they do not run a cloud evaluated model (the evaluated model is a local deterministic dummy) to keep cost/latency bounded.
+
 ## Cloud smoke: free OpenRouter models (verified 2026-12-18)
 
 The same free model acted as both the evaluated agent model and the judge. All three runs produced consistent `exact_match` and `judge_score`:

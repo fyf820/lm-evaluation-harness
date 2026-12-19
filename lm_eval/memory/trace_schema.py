@@ -1,8 +1,4 @@
-"""Lightweight schema helpers for Phase 3 trace compatibility.
-
-These helpers are additive only. Phase 2 ``TraceRecorder`` behavior is left
-untouched here; schema integration into the recorder belongs to 14.2.
-"""
+"""Lightweight schema helpers for Phase 3 trace compatibility."""
 
 from __future__ import annotations
 

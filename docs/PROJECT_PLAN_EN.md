@@ -297,7 +297,7 @@ Based on a repository scan (excluding `.venv`/`.git`):
 
 1. Phase 1 wrap-up (optional): with network/proxy or a usable HF mirror, re-run `lm-eval run --model hf --model_args pretrained=gpt2 --tasks hellaswag --limit 10` and record results alongside the local `scripts/local_demo_eval.py` flow.
 2. Phase 2 completed: `AgentTask` lives at `lm_eval/api/agent_task.py` and follows Section 10 notes (especially `Instance.repeats` and numeric-only `process_results`); see 13.8.
-3. Phase 3: 14.1 (Judge/Trace schema scaffolding) and 14.2/14.4 (optional trace persistence, CLI/config plumbing, judge integration) are committed and pushed (`9ac05bb7`, `10f3c489`). Section 14.8 gap closure (regression tests, cloud smoke, usage docs) is complete locally, pending commit/push. Long-term regression detection remains in Phase 5.
+3. Phase 3: 14.1 (Judge/Trace schema scaffolding), 14.2/14.4 (optional trace persistence, CLI/config plumbing, judge integration), and 14.8 (regression tests, cloud smoke, usage docs) are committed and pushed (`9ac05bb7`, `10f3c489`, `4f53368d`). Long-term regression detection remains in Phase 5.
 
 ---
 
@@ -550,7 +550,7 @@ Each task should provide a few sample docs (inline YAML or task dir), clear `doc
   - 14.2/14.4 code and tests are committed and pushed: `10f3c489` (verified on `origin/main`).
   - CLI end-to-end smoke is complete: independent `--agent_trace_output` persistence and real OpenAI-compatible judge calls (local mock HTTP + OpenRouter free models) both pass.
   - Fail-open is explicitly out of Phase 3 scope: judge stays fail-closed and exceptions propagate.
-  - Section 14.8 test/doc additions are still in the local working directory, pending commit/push.
+  - Section 14.8 test/doc additions are committed and pushed: `4f53368d` (verified on `origin/main`).
 
 
 ### 14.8 Phase 3 Acceptance Gap Closure (2026-12-18, local)
@@ -573,8 +573,9 @@ Each task should provide a few sample docs (inline YAML or task dir), clear `doc
   - `pytest tests/test_agent_trace_integration.py tests/test_cli_subcommands.py -k "agent_trace or judge or wires_judge_and_agent_trace" -q` (13 passed, 86 deselected)
   - `pytest tests/test_judge_openai_compatible.py tests/test_agent_trace_integration.py tests/test_trace_recorder.py tests/test_trace_schema_or_recorder.py tests/test_judge_mock.py -q` (20 passed)
   - `pytest tests/test_agent_task_scaffold.py tests/test_agent_code_fix_task.py tests/test_agent_doc_qa_task.py tests/test_agent_tools.py -q` (17 passed, Phase 2 regression)
+  - `pytest tests/test_openrouter_integration.py -q` (2 passed, real OpenRouter; reads `.env`/env `OPENAI_API_KEY`; auto-skips on missing/placeholder key or transient rate limits)
 
 - **Remaining boundaries (explicit)**
   - Judge stays **fail-closed** (exceptions propagate); no fail-open mode in Phase 3. `passed` is not a default aggregate metric.
-  - Real cloud smoke requires a local API key/network; automated tests use local mock HTTP only.
+  - Real cloud smoke/integration tests can run via OpenRouter config in `.env` (`tests/test_openrouter_integration.py`, `network/openrouter` markers); they auto-skip when the key is missing/placeholder or on transient rate-limit/timeout errors, so CI without a key is not blocked. Local mock HTTP tests remain.
   - Full multi-turn ReAct orchestration, Mem0/Qdrant, CI regression gating and dashboards are out of Phase 3 scope.

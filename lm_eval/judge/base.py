@@ -37,11 +37,7 @@ class JudgeResult:
 
 
 class Judge(ABC):
-    """Common interface for LLM-as-Judge implementations.
-
-    Phase 3 note: this is a package-level interface only. It does not modify
-    the evaluator flow; integration is handled separately in 14.4.
-    """
+    """Common interface for LLM-as-Judge implementations."""
 
     name: str = "judge"
 

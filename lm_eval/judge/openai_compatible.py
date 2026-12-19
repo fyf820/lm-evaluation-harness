@@ -62,12 +62,7 @@ def build_prompt(request: JudgeRequest) -> str:
 
 
 class OpenAICompatibleJudge(Judge):
-    """OpenAI-compatible Chat Completions judge using only the stdlib.
-
-    Phase 3 note: this class does not alter evaluator behavior. It is a
-    standalone client that can be used by demos/tests and later wired into the
-    evaluation flow in 14.4.
-    """
+    """OpenAI-compatible Chat Completions judge using only the stdlib."""
 
     name = "openai_compatible"
 

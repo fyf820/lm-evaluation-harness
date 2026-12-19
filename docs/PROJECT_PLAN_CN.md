@@ -297,7 +297,7 @@ lm-eval --help
 
 1. Phase 1 收尾（可选）：在可联网/有代理或可用 HF 镜像时，补跑 `lm-eval run --model hf --model_args pretrained=gpt2 --tasks hellaswag --limit 10`，并记录结果（与本地 `scripts/local_demo_eval.py` 的流程对比）。  
 2. Phase 2 已完成：`AgentTask` 落在 `lm_eval/api/agent_task.py`，并遵守第 10 节注意事项（尤其是 `Instance.repeats` 与 `process_results` 只返回数值指标）；当前状态见 13.8。  
-3. Phase 3：14.1（Judge/Trace schema 脚手架）与 14.2/14.4（Trace 主流程可选落盘、CLI/config 透传、Judge 接入）已提交并推送（`9ac05bb7`、`10f3c489`）；14.8 验收补齐（回归测试、云端 smoke、使用文档）已在本地完成，待确认后提交/推送。长期记忆退步检测仍按计划放在 Phase 5。
+3. Phase 3：14.1（Judge/Trace schema 脚手架）、14.2/14.4（Trace 主流程可选落盘、CLI/config 透传、Judge 接入）、14.8（回归测试、云端 smoke、使用文档）均已提交并推送（`9ac05bb7`、`10f3c489`、`4f53368d`）。长期记忆退步检测仍按计划放在 Phase 5。
 
 ---
 
@@ -552,7 +552,7 @@ lm-eval --help
   - 14.2/14.4 代码与测试已提交并推送：`10f3c489`（`origin/main` 已验证）。
   - CLI 端到端 smoke 已完成：`--agent_trace_output` 独立落盘、真实 OpenAI-compatible judge 调用（本地 mock HTTP + OpenRouter 免费模型）均已跑通。
   - fail-open 明确不在 Phase 3 范围：保持 fail-closed，judge 异常直接向上抛出。
-  - 14.8 的补齐测试/文档仍在本地工作目录，待确认后提交/推送。
+  - 14.8 的补齐测试/文档已提交并推送：`4f53368d`（`origin/main` 已验证）。
 
 
 ### 14.8 Phase 3 验收补齐记录（2026-12-18，本地）
@@ -575,8 +575,9 @@ lm-eval --help
   - `pytest tests/test_agent_trace_integration.py tests/test_cli_subcommands.py -k "agent_trace or judge or wires_judge_and_agent_trace" -q`（13 passed, 86 deselected）
   - `pytest tests/test_judge_openai_compatible.py tests/test_agent_trace_integration.py tests/test_trace_recorder.py tests/test_trace_schema_or_recorder.py tests/test_judge_mock.py -q`（20 passed）
   - `pytest tests/test_agent_task_scaffold.py tests/test_agent_code_fix_task.py tests/test_agent_doc_qa_task.py tests/test_agent_tools.py -q`（17 passed，Phase 2 回归）
+  - `pytest tests/test_openrouter_integration.py -q`（2 passed，真实 OpenRouter；读取 `.env`/环境变量 `OPENAI_API_KEY`；无 key/占位值或限流/超时等瞬时错误时自动 skip）
 
 - **仍保留的边界（明确）**
   - Judge **fail-closed**（异常直接抛出），Phase 3 不提供 fail-open 开关；`passed` 不单独作为默认聚合指标。
-  - 真实云端 smoke 需本地 API key/网络；自动化单测只用本地 mock HTTP。
+  - 真实云端 smoke/集成测试可通过 `.env` 中的 OpenRouter 配置运行（`tests/test_openrouter_integration.py`，`network/openrouter` 标记）；缺少 key/占位值或遇到限流/超时等瞬时错误时自动 skip，CI 无 key 时不阻塞。本地 mock HTTP 单测仍保留。
   - 完整多轮 ReAct 调度、Mem0/Qdrant、CI 回归阻断与 dashboard 不在 Phase 3 范围。

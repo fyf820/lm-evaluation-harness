@@ -1,8 +1,4 @@
-"""LLM-as-Judge package for Phase 3 agent evaluation scaffolding.
-
-This package is intentionally standalone: importing it does not change the
-evaluation flow. Evaluator integration is handled separately in 14.4.
-"""
+"""LLM-as-Judge package for Phase 3 agent evaluation."""
 
 from __future__ import annotations
 

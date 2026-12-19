@@ -188,3 +188,7 @@ ignore-var-parameters = true
 
 [tool.pytest] # syntax supported from pytest>9.0
 testpaths = ["tests"]
+markers = [
+    "network: tests that require network access",
+    "openrouter: real OpenRouter API tests (reads OPENAI_API_KEY/OPENAI_BASE_URL from env or .env; skipped when unavailable)",
+]

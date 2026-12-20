@@ -134,8 +134,9 @@ def test_search_forwards_identity_fields_from_filters():
 
     kwargs = client.search.call_args.kwargs
     assert kwargs["limit"] == 3
-    assert kwargs["user_id"] == "agent_math"
-    assert kwargs["run_id"] == "run-1"
-    # 显式传入的 user_id 不应被 scope 解析覆盖（setdefault 保留第一个设置的值）
-    assert kwargs["user_id"] == "agent_math"
-    assert "memory_scope" not in kwargs
+    # Mem0 2.2.x requires identity fields in filters (not top-level kwargs).
+    assert "user_id" not in kwargs
+    assert "run_id" not in kwargs
+    assert kwargs["filters"]["user_id"] == "agent_math"
+    assert kwargs["filters"]["run_id"] == "run-1"
+    assert "memory_scope" not in kwargs["filters"]

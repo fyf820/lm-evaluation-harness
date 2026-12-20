@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "lm_eval"
-version = "0.4.14.dev0"
+version = "0.1.0"
 authors = [
     { name = "EleutherAI", email = "contact@eleuther.ai" }
 ]
@@ -79,6 +79,8 @@ sparsify = ["sparsify"]
 #sae_lens = ["sae_lens"] #  sae-lens requires datasets < 3.0
 # Phase 4 optional memory dependencies (long-term memory backend)
 memory = ["mem0ai>=2.2,<3", "qdrant-client>=1.12"]
+# Phase 6 optional dashboard dependencies (Streamlit visualization)
+dashboard = ["streamlit>=1.30", "pandas>=2.2", "plotly>=5.20"]
 
 # Task specific dependencies
 acpbench = ["lark>=1.1.9", "tarski[clingo]==0.8.2", "pddl==0.4.2", "kstar-planner==1.4.2"]

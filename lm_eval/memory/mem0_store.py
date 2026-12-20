@@ -1,4 +1,4 @@
-"""Mem0 OSS (library mode) long-term memory backend."""
+﻿"""Mem0 OSS (library mode) long-term memory backend."""
 
 from __future__ import annotations
 
@@ -94,7 +94,8 @@ class Mem0LongTermMemory(LongTermMemory):
         if self.llm_model:
             llm_config["model"] = self.llm_model
         if self.llm_base_url:
-            llm_config["base_url"] = self.llm_base_url
+            # mem0 OpenAI-compatible configs use openai_base_url (2.2.x).
+            llm_config["openai_base_url"] = self.llm_base_url
         if self.llm_api_key:
             llm_config["api_key"] = self.llm_api_key
 
@@ -102,7 +103,8 @@ class Mem0LongTermMemory(LongTermMemory):
         if self.embedder_model:
             embedder_config["model"] = self.embedder_model
         if self.embedder_base_url:
-            embedder_config["base_url"] = self.embedder_base_url
+            # mem0 OpenAI-compatible configs use openai_base_url (2.2.x).
+            embedder_config["openai_base_url"] = self.embedder_base_url
         if self.embedder_api_key:
             embedder_config["api_key"] = self.embedder_api_key
         if self.embedding_dims is not None:
@@ -194,18 +196,17 @@ class Mem0LongTermMemory(LongTermMemory):
             model_name=filters.get("model_name"),
             run_id=filters.get("run_id"),
         )
-        # 保留与 add() 一致的行为：filters 中的身份字段作为顶层 Mem0 kwargs。
-        # memory_scope 本身是 harness 概念，不转发给 Mem0；其余自定义过滤字段
-        # 暂不透传（Mem0 library search 通过元数据/身份字段过滤）。
-        # 使用 get 而非 pop，避免 scope 解析未消费的字段（如 task scope 下的
-        # run_id）被丢弃；setdefault 避免被 scope 解析已设置的字段覆盖。
+        # Mem0 2.2.x search() requires identity fields in filters (not top-level kwargs).
+        search_filters: dict[str, Any] = {}
         for key in _SCOPE_KEYS:
             if key in filters:
-                scope_kwargs.setdefault(key, filters[key])
+                search_filters.setdefault(key, filters[key])
+        for key, value in scope_kwargs.items():
+            search_filters[key] = value
         response = self._get_client().search(
             query,
             limit=top_k,
-            **scope_kwargs,
+            filters=search_filters or None,
         )
         return _as_list(response)[:top_k]
 
@@ -218,3 +219,4 @@ class Mem0LongTermMemory(LongTermMemory):
 
     def clear(self) -> None:
         self._get_client().delete_all()
+

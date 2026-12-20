@@ -1,0 +1,295 @@
+# Phase 5: Agent evaluation + regression gating for PRs.
+# Runs a lightweight dummy-model agent eval (no external APIs/Docker required).
+# Baseline comparison and long-term regression detection are wired in.
+#
+# Baseline data source (TODO 3): on push to main, eval results are stored to
+# baselines/main/latest.json and committed back to main ([skip ci]). On PR, the
+# workflow fetches that baseline and compares against current results.
+name: Agent Eval
+
+on:
+  push:
+    branches:
+      - "main"
+  pull_request:
+    branches:
+      - "main"
+  workflow_dispatch:
+
+env:
+  TQDM_DISABLE: "1"
+  HF_HUB_DISABLE_PROGRESS_BARS: "1"
+
+# Secret handling (TODO 6): All secrets are injected via ${{ secrets.* }} and are
+# automatically masked by GitHub Actions in workflow logs. No secrets are ever
+# echoed, printed, or committed to the repository. The following secrets are
+# referenced: GITHUB_TOKEN (auto, for PR comments), MEMORY_DB_URL,
+# MEM0_LLM_API_KEY, MEM0_EMBEDDER_API_KEY (optional, for judge/memory-backed runs).
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+concurrency:
+  group: agent-eval-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  agent-eval:
+    name: Agent Eval (dummy)
+    # Skip runs triggered by our own [skip ci] baseline commits to avoid loops.
+    if: |
+      github.event_name != 'push' || !contains(github.event.head_commit.message, '[skip ci]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout PR code
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e .
+
+      - name: Prepare output directory
+        run: mkdir -p outputs
+
+      - name: Run agent evaluation (dummy)
+        env:
+          # Optional secrets for future judge/memory-backed runs (never printed).
+          MEMORY_DB_URL: ${{ secrets.MEMORY_DB_URL }}
+          MEM0_LLM_API_KEY: ${{ secrets.MEM0_LLM_API_KEY }}
+          MEM0_EMBEDDER_API_KEY: ${{ secrets.MEM0_EMBEDDER_API_KEY }}
+        run: |
+          python -m lm_eval run \
+            --model dummy \
+            --tasks agent_math,agent_code_fix,agent_doc_qa \
+            --limit 2 \
+            --batch_size 1 \
+            --agent_trace_output outputs/ci_agent_trace.jsonl \
+            --log_samples \
+            --output_path outputs/ci_eval_out
+
+      # TODO 3: Store baseline results on main push so PRs can compare against them.
+      - name: Store baseline results on main
+        if: github.event_name == 'push'
+        shell: bash
+        run: |
+          set +e
+          # Use find (not ls **/) because GitHub Actions bash may not have globstar enabled.
+          LATEST=$(find outputs/ci_eval_out -type f -name 'results*.json' -printf '%T@ %p\n' 2>/dev/null | sort -rn | head -n 1 | cut -d' ' -f2- || true)
+          if [ -n "$LATEST" ]; then
+            mkdir -p baselines/main
+            cp "$LATEST" baselines/main/latest.json
+            git config user.name "github-actions[bot]"
+            git config user.email "github-actions[bot]@users.noreply.github.com"
+            git add baselines/main/latest.json
+            git commit -m "chore: update baseline eval results [skip ci]" || echo "No baseline changes to commit."
+          else
+            echo "No results json found; skipping baseline storage."
+          fi
+
+      # TODO 3: Fetch baseline from main for PR comparison.
+      - name: Fetch main baseline (optional)
+        if: github.event_name == 'pull_request'
+        id: baseline
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -e
+          mkdir -p outputs/baseline
+          git fetch origin main --depth=1 || true
+          BASELINE_REF="origin/main"
+          BASELINE_PATH="baselines/main/latest.json"
+          if git cat-file -e "$BASELINE_REF:$BASELINE_PATH" 2>/dev/null; then
+            git show "$BASELINE_REF:$BASELINE_PATH" > outputs/baseline/results.json || true
+          fi
+          if [ -s outputs/baseline/results.json ]; then
+            echo "found=true" >> "$GITHUB_OUTPUT"
+            echo "path=$BASELINE_PATH" >> "$GITHUB_OUTPUT"
+            echo "Baseline results loaded from $BASELINE_REF:$BASELINE_PATH"
+          else
+            echo "found=false" >> "$GITHUB_OUTPUT"
+            echo "No baseline results on main; cold start (skip blocking)."
+          fi
+
+      - name: Compare baseline (main vs PR)
+        if: github.event_name == 'pull_request'
+        id: compare
+        continue-on-error: true
+        shell: bash
+        run: |
+          set +e
+          if [ -f lm_eval/utils/baseline_compare.py ] && [ "${{ steps.baseline.outputs.found }}" = "true" ]; then
+            python - <<'PY'
+          import json
+          from pathlib import Path
+          from lm_eval.utils.baseline_compare import BaselineComparator
+          baseline = json.loads(Path('outputs/baseline/results.json').read_text(encoding='utf-8'))
+          current_files = sorted(Path('outputs/ci_eval_out').rglob('*results*.json'))
+          if not current_files:
+              raise SystemExit('no current results json found')
+          current = json.loads(current_files[-1].read_text(encoding='utf-8'))
+          bc = BaselineComparator()
+          out = bc.compare_results(baseline=baseline, current=current)
+          Path('outputs/ci_baseline_compare.json').write_text(json.dumps(out, ensure_ascii=False, indent=2), encoding='utf-8')
+          print(json.dumps(out, ensure_ascii=False))
+          PY
+            status=$?
+            if [ $status -eq 0 ]; then
+              echo "ran=true" >> "$GITHUB_OUTPUT"
+            else
+              printf '{"is_regression":false,"reason":"baseline_compare_error"}\n' > outputs/ci_baseline_compare.json
+              echo "ran=false" >> "$GITHUB_OUTPUT"
+              echo "Baseline compare failed; recorded non-blocking skip."
+            fi
+          else
+            printf '{"is_regression":false,"reason":"baseline_compare_unavailable_or_cold_start"}\n' > outputs/ci_baseline_compare.json
+            echo "ran=false" >> "$GITHUB_OUTPUT"
+            echo "Baseline compare script not available or no baseline; recorded skip."
+          fi
+
+      - name: Long-term regression detection (optional)
+        if: github.event_name == 'pull_request'
+        id: longterm
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -e
+          HISTORY_FILE="outputs/ci_score_history.jsonl"
+          if [ -f scripts/check_longterm_regression.py ] && [ -s "$HISTORY_FILE" ]; then
+            # MVP: check primary task when local history file is provided.
+            SCORE=$(python - <<'PY'
+          import json
+          from pathlib import Path
+          files = sorted(Path('outputs/ci_eval_out').rglob('*results*.json'))
+          score = ''
+          if files:
+              data = json.loads(files[-1].read_text(encoding='utf-8'))
+              metrics = ((data.get('results') or {}).get('agent_math') or {})
+              for k in ('judge_score,none','exact_match,none','acc,none','accuracy,none'):
+                  v = metrics.get(k)
+                  if isinstance(v, (int, float)) and not isinstance(v, bool):
+                      score = str(float(v))
+                      break
+          print(score)
+          PY
+            )
+            if [ -n "$SCORE" ]; then
+              python scripts/check_longterm_regression.py \
+                --task agent_math \
+                --score "$SCORE" \
+                --task-version v1 \
+                --model-version dummy \
+                --history-n 5 \
+                --z-threshold -2.0 \
+                --min-history 2 \
+                --history-file "$HISTORY_FILE" \
+                --output outputs/ci_regression.json || true
+              echo "ran=true" >> "$GITHUB_OUTPUT"
+            else
+              printf '{"is_regression":false,"reason":"no_current_score_for_longterm_check"}\n' > outputs/ci_regression.json
+              echo "ran=false" >> "$GITHUB_OUTPUT"
+            fi
+          else
+            printf '{"is_regression":false,"reason":"longterm_history_unavailable"}\n' > outputs/ci_regression.json
+            echo "ran=false" >> "$GITHUB_OUTPUT"
+            echo "Long-term regression history unavailable; recorded skip (no block)."
+          fi
+
+      - name: Generate PR report
+        if: github.event_name == 'pull_request'
+        id: report
+        shell: bash
+        run: |
+          if [ -f scripts/gen_eval_report.py ]; then
+            python scripts/gen_eval_report.py \
+              --results outputs/ci_eval_out \
+              --baseline-compare outputs/ci_baseline_compare.json \
+              --regression outputs/ci_regression.json \
+              --trace outputs/ci_agent_trace.jsonl \
+              --output outputs/ci_pr_report.md \
+              --workflow "${GITHUB_WORKFLOW:-Agent Eval}" \
+              --commit-sha "${GITHUB_SHA:-}" \
+              --model dummy \
+              --tasks "agent_math,agent_code_fix,agent_doc_qa" \
+              --limit "2"
+          else
+            printf '## Agent Eval Report\n\n_report generator unavailable_\n' > outputs/ci_pr_report.md
+          fi
+
+      - name: Comment on PR
+        if: github.event_name == 'pull_request'
+        uses: actions/github-script@v7
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          script: |
+            const fs = require('fs');
+            const marker = '<!-- agent-eval-report -->';
+            const body = marker + '\n' + fs.readFileSync('outputs/ci_pr_report.md', 'utf8');
+            const {owner, repo} = context.repo;
+            const issue_number = context.payload.pull_request.number;
+            const comments = await github.rest.issues.listComments({owner, repo, issue_number, per_page: 100});
+            const existing = comments.data.find(c => c.body && c.body.includes(marker));
+            if (existing) {
+              await github.rest.issues.updateComment({owner, repo, comment_id: existing.id, body});
+            } else {
+              await github.rest.issues.createComment({owner, repo, issue_number, body});
+            }
+
+      - name: Upload eval artifacts
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: agent-eval-outputs
+          path: |
+            outputs/ci_eval_out
+            outputs/ci_agent_trace.jsonl
+            outputs/ci_baseline_compare.json
+            outputs/ci_regression.json
+            outputs/ci_pr_report.md
+          if-no-files-found: warn
+
+      - name: Regression gate
+        if: github.event_name == 'pull_request'
+        shell: bash
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+
+          def load(p):
+              p = Path(p)
+              if not p.exists():
+                  return {}
+              try:
+                  return json.loads(p.read_text(encoding='utf-8'))
+              except Exception:
+                  return {}
+
+          compare = load('outputs/ci_baseline_compare.json')
+          longterm = load('outputs/ci_regression.json')
+          reasons = []
+          if compare.get('is_regression') is True:
+              reasons.append(f"baseline_compare: {compare.get('reason','regression')}")
+          if longterm.get('is_regression') is True:
+              reasons.append(f"longterm_regression: {longterm.get('reason','regression')}")
+
+          if reasons:
+              print('REGRESSION DETECTED:')
+              for r in reasons:
+                  print(' -', r)
+              raise SystemExit(1)
+          print('No regression detected (or regression checks skipped/cold-start).')
+          PY

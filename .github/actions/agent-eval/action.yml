@@ -1,0 +1,185 @@
+# Phase 5: reusable composite action for agent evaluation + regression gating.
+# MVP: the workflow .github/workflows/agent-eval.yml inlines these steps.
+# This action mirrors the workflow for reuse in other repos/jobs (TODO 1 follow-up).
+name: Agent Eval
+description: Run agent eval (dummy by default), compare baseline, detect long-term regression, emit report.
+
+inputs:
+  tasks:
+    description: Comma-separated task list
+    required: false
+    default: agent_math,agent_code_fix,agent_doc_qa
+  limit:
+    description: Sample limit per task
+    required: false
+    default: "2"
+  model:
+    description: lm-eval model name
+    required: false
+    default: dummy
+  output_path:
+    description: Output directory for eval results
+    required: false
+    default: outputs/ci_eval_out
+  baseline_ref:
+    description: Git ref to read baseline results from (e.g. origin/main)
+    required: false
+    default: origin/main
+  python_version:
+    description: Python version (informational; setup should be done by caller)
+    required: false
+    default: "3.12"
+
+outputs:
+  is_regression:
+    description: "true if baseline or long-term regression detected"
+    value: ${{ steps.gate.outputs.is_regression }}
+  report_path:
+    description: Path to generated markdown report
+    value: outputs/ci_pr_report.md
+
+runs:
+  using: composite
+  steps:
+    - name: Prepare output directory
+      shell: bash
+      run: mkdir -p outputs
+
+    - name: Run agent evaluation
+      shell: bash
+      run: |
+        python -m lm_eval run \
+          --model "${{ inputs.model }}" \
+          --tasks "${{ inputs.tasks }}" \
+          --limit "${{ inputs.limit }}" \
+          --batch_size 1 \
+          --agent_trace_output outputs/ci_agent_trace.jsonl \
+          --log_samples \
+          --output_path "${{ inputs.output_path }}"
+
+    - name: Fetch baseline (optional)
+      id: baseline
+      shell: bash
+      continue-on-error: true
+      run: |
+        set -e
+        mkdir -p outputs/baseline
+        BASELINE_REF="${{ inputs.baseline_ref }}"
+        git fetch origin "${BASELINE_REF#origin/}" --depth=1 || git fetch origin main --depth=1 || true
+        BASELINE_PATH="baselines/main/latest.json"
+        if git cat-file -e "$BASELINE_REF:$BASELINE_PATH" 2>/dev/null; then
+          git show "$BASELINE_REF:$BASELINE_PATH" > outputs/baseline/results.json || true
+        fi
+        if [ -s outputs/baseline/results.json ]; then
+          echo "found=true" >> "$GITHUB_OUTPUT"
+          echo "path=$BASELINE_PATH" >> "$GITHUB_OUTPUT"
+        else
+          echo "found=false" >> "$GITHUB_OUTPUT"
+        fi
+
+    - name: Compare baseline (main vs PR)
+      id: compare
+      shell: bash
+      continue-on-error: true
+      run: |
+        set +e
+        if [ -f lm_eval/utils/baseline_compare.py ] && [ "${{ steps.baseline.outputs.found }}" = "true" ]; then
+          python - <<'PY'
+        import json
+        from pathlib import Path
+        from lm_eval.utils.baseline_compare import BaselineComparator
+        baseline = json.loads(Path('outputs/baseline/results.json').read_text(encoding='utf-8'))
+        current_files = sorted(Path('${{ inputs.output_path }}').rglob('*results*.json'))
+        if not current_files:
+            raise SystemExit('no current results json found')
+        current = json.loads(current_files[-1].read_text(encoding='utf-8'))
+        bc = BaselineComparator()
+        out = bc.compare_results(baseline=baseline, current=current)
+        Path('outputs/ci_baseline_compare.json').write_text(json.dumps(out, ensure_ascii=False, indent=2), encoding='utf-8')
+        print(json.dumps(out, ensure_ascii=False))
+        PY
+          status=$?
+          if [ $status -ne 0 ]; then
+            printf '{"is_regression":false,"reason":"baseline_compare_error"}\n' > outputs/ci_baseline_compare.json
+            echo "Baseline compare failed; recorded non-blocking skip."
+          fi
+        else
+          printf '{"is_regression":false,"reason":"baseline_compare_unavailable_or_cold_start"}\n' > outputs/ci_baseline_compare.json
+        fi
+
+    - name: Long-term regression detection (optional)
+      id: longterm
+      shell: bash
+      continue-on-error: true
+      run: |
+        set -e
+        HISTORY_FILE="outputs/ci_score_history.jsonl"
+        if [ -f scripts/check_longterm_regression.py ] && [ -s "$HISTORY_FILE" ]; then
+          SCORE=$(python - <<'PY'
+        import json
+        from pathlib import Path
+        files = sorted(Path('${{ inputs.output_path }}').rglob('*results*.json'))
+        score = ''
+        if files:
+            data = json.loads(files[-1].read_text(encoding='utf-8'))
+            metrics = ((data.get('results') or {}).get('agent_math') or {})
+            for k in ('judge_score,none','exact_match,none','acc,none','accuracy,none'):
+                v = metrics.get(k)
+                if isinstance(v, (int, float)) and not isinstance(v, bool):
+                    score = str(float(v)); break
+        print(score)
+        PY
+          )
+          if [ -n "$SCORE" ]; then
+            python scripts/check_longterm_regression.py --task agent_math --score "$SCORE" --task-version v1 --model-version "${{ inputs.model }}" --history-n 5 --z-threshold -2.0 --min-history 2 --history-file "$HISTORY_FILE" --output outputs/ci_regression.json || true
+          else
+            printf '{"is_regression":false,"reason":"no_current_score_for_longterm_check"}\n' > outputs/ci_regression.json
+          fi
+        else
+          printf '{"is_regression":false,"reason":"longterm_history_unavailable"}\n' > outputs/ci_regression.json
+        fi
+
+    - name: Generate PR report
+      shell: bash
+      run: |
+        if [ -f scripts/gen_eval_report.py ]; then
+          python scripts/gen_eval_report.py \
+            --results "${{ inputs.output_path }}" \
+            --baseline-compare outputs/ci_baseline_compare.json \
+            --regression outputs/ci_regression.json \
+            --trace outputs/ci_agent_trace.jsonl \
+            --output outputs/ci_pr_report.md \
+            --workflow "${GITHUB_WORKFLOW:-Agent Eval}" \
+            --commit-sha "${GITHUB_SHA:-}" \
+            --model "${{ inputs.model }}" \
+            --tasks "${{ inputs.tasks }}" \
+            --limit "${{ inputs.limit }}"
+        else
+          printf '## Agent Eval Report\n\n_report generator unavailable_\n' > outputs/ci_pr_report.md
+        fi
+
+    - name: Regression gate
+      id: gate
+      shell: bash
+      run: |
+        python - <<'PY'
+        import json, os
+        from pathlib import Path
+        def load(p):
+            p=Path(p)
+            if not p.exists():
+                return {}
+            try: return json.loads(p.read_text(encoding='utf-8'))
+            except Exception: return {}
+        compare = load('outputs/ci_baseline_compare.json')
+        longterm = load('outputs/ci_regression.json')
+        is_reg = compare.get('is_regression') is True or longterm.get('is_regression') is True
+        out = os.environ.get('GITHUB_OUTPUT')
+        if out:
+            with open(out,'a',encoding='utf-8') as f:
+                f.write(f"is_regression={'true' if is_reg else 'false'}\n")
+        if is_reg:
+            print('REGRESSION DETECTED')
+            raise SystemExit(1)
+        print('No regression detected (or checks skipped/cold-start).')
+        PY

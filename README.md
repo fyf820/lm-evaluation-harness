@@ -1,3 +1,88 @@
+# Agent Evaluation Platform
+
+[![Agent Eval](https://github.com/fyf820/lm-evaluation-harness/actions/workflows/agent-eval.yml/badge.svg)](https://github.com/fyf820/lm-evaluation-harness/actions/workflows/agent-eval.yml)
+[![Unit Tests](https://github.com/fyf820/lm-evaluation-harness/actions/workflows/unit_tests.yml/badge.svg)](https://github.com/fyf820/lm-evaluation-harness/actions/workflows/unit_tests.yml)
+[![Release](https://img.shields.io/github/v/release/fyf820/lm-evaluation-harness)](https://github.com/fyf820/lm-evaluation-harness/releases)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
+A fork of [EleutherAI's lm-evaluation-harness](https://github.com/EleutherAI/lm-evaluation-harness) extended from static LLM benchmarks to **multi-step agent evaluation with CI regression gates**: run an agent on tool-using tasks, record every step, score the trajectory with an LLM judge, and block merges when quality regresses.
+
+## What I built on top of upstream
+
+| Component | What it does | Code |
+|---|---|---|
+| AgentTask framework | State machine (pending → thinking → calling → observing → finished) for multi-step, tool-using tasks | `lm_eval/api/agent_task.py` |
+| Agent benchmarks | `agent_math`, `agent_code_fix`, `agent_doc_qa` — offline, deterministic, no API key needed | `lm_eval/tasks/agent_*` |
+| Tool sandbox | Calculator, code execution, and offline web-search tools agents can call | `lm_eval/tools/` |
+| Trajectory recording | JSONL trace of every thought, tool call, and observation (schema v2) for failure analysis | `lm_eval/memory/trace_recorder.py` |
+| LLM-as-a-Judge | OpenAI-compatible judge returning a numeric score; fail-closed below a 0.7 threshold | `lm_eval/judge/` |
+| Agent memory | Short-term SQLite + long-term Mem0/Qdrant memory with scope isolation and hit-rate/write metrics | `lm_eval/memory/` |
+| CI regression gates | Reusable GitHub Action: baseline comparison, Z-score and trend checks, PR report comments | `.github/workflows/agent-eval.yml` |
+| Dashboard | Streamlit app for model comparison, memory hit rate, and trajectory replay | `streamlit_app.py` |
+
+## Quickstart (offline, no API key)
+
+```bash
+git clone https://github.com/fyf820/lm-evaluation-harness
+cd lm-evaluation-harness
+# macOS / Linux:
+python3 -m venv .venv && source .venv/bin/activate
+# Windows PowerShell:
+# python -m venv .venv
+# .venv\Scripts\Activate.ps1
+
+pip install -e .
+
+# Run the three agent benchmarks with the mock agent and export trajectories
+python scripts/export_agent_traces.py --task agent_math    --limit 3 --run-id local-demo --output outputs/agent_math_demo.jsonl
+python scripts/export_agent_traces.py --task agent_code_fix --limit 3 --run-id local-demo --output outputs/agent_code_fix_demo.jsonl
+python scripts/export_agent_traces.py --task agent_doc_qa  --limit 3 --run-id local-demo --output outputs/agent_doc_qa_demo.jsonl
+```
+
+Each line of the output JSONL is one full agent trajectory: task, tool calls, observations, final answer, and judge score.
+
+### Sample output (one condensed JSONL record)
+
+```json
+{
+  "schema_version": 2,
+  "run_id": "local-demo",
+  "task_name": "agent_math",
+  "task_id": "agent_math#0",
+  "model_name": "FixedAgentMathLM",
+  "trace": [
+    {"step": 0, "state": "pending", "thought": "Task received.", "tool_call": null, "observation": null, "final": null},
+    {"step": 1, "state": "finished", "thought": "Model produced final answer.", "tool_call": null, "observation": null, "final": "391"}
+  ],
+  "final_answer": "391",
+  "score": 1.0,
+  "extra": {"target": "391", "metrics": ["exact_match"], "filter": "none"}
+}
+```
+
+Tracked metrics: `exact_match`, `judge_score` (0-1, fail-closed below 0.7), `memory_hit_rate`, `memory_write_count`.
+
+### Optional: Streamlit dashboard
+
+```bash
+pip install -e ".[dashboard]"
+streamlit run streamlit_app.py --server.port 8501
+```
+
+Compare models, inspect memory hit rate, and replay recorded trajectories at `http://localhost:8501`.
+
+## Design choices
+
+- **Fail-closed judging.** A trajectory that cannot be scored counts as a failure, not a pass, so CI gates cannot silently go green.
+- **Deterministic offline tasks.** Benchmarks run without network or API keys, so regression checks are reproducible in CI.
+- **Memory isolation.** `memory_scope` separates stored experience per task/agent, with hit-rate and write metrics to measure whether memory actually helps.
+
+## Upstream
+
+Everything below this section is the upstream lm-evaluation-harness README, kept for reference. This fork is MIT-licensed, same as upstream; credit for the base framework goes to EleutherAI and contributors.
+
+---
+
 # Language Model Evaluation Harness
 
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.10256836.svg)](https://doi.org/10.5281/zenodo.10256836)
@@ -58,96 +143,12 @@ The Language Model Evaluation Harness is the backend for 🤗 Hugging Face's pop
 
 ---
 
-## 🤖 AI Agent 自动化评测平台扩展（本项目 Phase 1-6）
-
-本仓库在上游 `lm-evaluation-harness` 基础上，扩展为**面向 AI Agent 的回归评测与持续集成（CI）平台**。核心目标：让 AI Agent 不只是"能跑通"，更要"**可量化、可回溯、可阻断退步**"。
-
-### 项目定位与适用岗位
-
-- **一句话定位**：AI Agent 回归评测与持续集成平台 —— 代码改一次，自动考一次，防止能力偷偷退步。
-- **适用岗位**：AI 工程师、Agent 工程师、LLM 应用工程师、算法工程师。
-
-### 核心功能模块
-
-| 模块 | 功能说明 | 作用 | 代码路径 |
-|------|---------|------|---------|
-| Agent 考题集 | 自定义多步 Agent 任务（算术、代码修复、离线文档 QA 等） | 考查 Agent 是否真正"能干活" | `lm_eval/tasks/agent_*` |
-| 工具沙箱 | 计算器、代码执行、离线 Web 搜索等工具 | 让 Agent 能与外部世界交互 | `lm_eval/tools/` |
-| Trace Recorder | 记录 Agent 每一步：思考 → 工具调用 → 观察结果 | 回溯与定位失败步骤 | `lm_eval/memory/trace_recorder.py` |
-| LLM-as-Judge | 强模型对答题轨迹打分（0~1）并写评语 | 解决"只知道对不对，不知道错在哪" | `lm_eval/judge/` |
-| Mem0 长短期记忆 | 短期 SQLite + 长期 Mem0/Qdrant，存储做题经验与错题 | 下次类似任务调用历史记忆 | `lm_eval/memory/` |
-| CI 集成 | GitHub Actions PR 触发评测、自动注释报告、回归阻断 | 代码合并前自动考，阻断退步 | `.github/workflows/agent-eval.yml` |
-| Streamlit 看板 | 模型对比、记忆命中率、轨迹回放 | 团队比较模型、做发布决策 | `streamlit_app.py` |
-
-### 快速开始
-
-环境准备（Python 3.12）：
-
-```powershell
-python3.12 -m venv .venv
-.venv\Scripts\Activate.ps1
-pip install -e .
-```
-
-离线跑通 3 个 Agent 任务（无需真实模型 API）：
-
-```powershell
-.venv\Scripts\python.exe scripts/export_agent_traces.py --task agent_math --limit 3 --run-id local-demo --output outputs/agent_math_demo.jsonl
-.venv\Scripts\python.exe scripts/export_agent_traces.py --task agent_code_fix --limit 3 --run-id local-demo --output outputs/agent_code_fix_demo.jsonl
-.venv\Scripts\python.exe scripts/export_agent_traces.py --task agent_doc_qa --limit 3 --run-id local-demo --output outputs/agent_doc_qa_demo.jsonl
-```
-
-启动 Streamlit 可视化看板（需安装 `[dashboard]` extra）：
-
-```powershell
-.venv\Scripts\python.exe -m pip install -e ".[dashboard]"
-.venv\Scripts\python.exe -m streamlit run streamlit_app.py --server.port 8501
-```
-
-更多使用说明请参阅：
-- [CLI 参考](./docs/interface.md)
-- [Python API](./docs/python-api.md)
-- [Phase 3 Trace/Judge 使用说明](./docs/PHASE3_TRACE_JUDGE_USAGE.md)
-- [Phase 6 看板计划](./docs/PHASE6_DASHBOARD_DOCS_PLAN.md)
-
-### 阶段进展
-
-| Phase | 目标 | 状态 |
-|-------|------|------|
-| Phase 1 | 环境准备 + 原版 harness 跑通 | ✅ 已完成 |
-| Phase 2 | AgentTask 基类 + 工具集 + 3 个示例任务 | ✅ 已完成 |
-| Phase 3 | LLM-as-Judge + 轨迹 JSONL 落盘 | ✅ 已完成 |
-| Phase 4 | Mem0 长短期记忆集成（SQLite + Qdrant） | ✅ 已完成 |
-| Phase 5 | GitHub Actions CI 集成（基线对比、PR 注释、回归阻断） | ✅ 已完成 |
-| Phase 6 | Streamlit 看板 + README/架构图 + 贡献指南 + Release v0.1.0 + 向上游 PR | 🚧 进行中 |
-
-各阶段详细计划见 `docs/PHASE*_PLAN.md`。
-
-### 模块说明
-
-| 模块 | 说明 | 主要代码与文档 |
-|------|------|----------------|
-| Agent 考题集 | 可复用 `AgentTask` 基类与 3 个离线示例任务 | `lm_eval/api/agent_task.py`、`lm_eval/tasks/agent_*`、`docs/PHASE2_AGENT_EVAL_PLAN.md` |
-| 工具沙箱 | 计算器、代码执行、离线 Web 搜索 | `lm_eval/tools/`、`docs/PHASE2_AGENT_EVAL_PLAN.md` |
-| Trace Recorder | JSONL 格式的 Agent 轨迹记录器 | `lm_eval/memory/trace_recorder.py`、`docs/PHASE3_TRACE_JUDGE_PLAN.md` |
-| LLM-as-Judge | OpenAI-compatible Judge 接口与 MockJudge | `lm_eval/judge/`、`docs/PHASE3_TRACE_JUDGE_PLAN.md` |
-| Mem0 记忆 | 短期 SQLite + 长期 Mem0/Qdrant，记忆注入与写回 | `lm_eval/memory/`、`docs/PHASE4_MEM0_MEMORY_PLAN.md` |
-| CI 集成 | GitHub Actions 工作流、自定义 Action、回归检测脚本 | `.github/workflows/agent-eval.yml`、`scripts/check_longterm_regression.py`、`docs/PHASE5_CI_INTEGRATION_PLAN.md` |
-| Streamlit 看板 | 模型对比、记忆命中率、轨迹回放 | `streamlit_app.py`、`docs/PHASE6_DASHBOARD_DOCS_PLAN.md` |
-
-### 贡献与发布
-
-- 欢迎提交 Issue 和 PR。请先阅读 [贡献指南](./CONTRIBUTING.md)。
-- 新增功能请附带单元测试，并同步更新相关文档。
-- 版本发布遵循语义化版本，Release notes 记录新增功能与已知问题。
-- 本项目向上游 `lm-evaluation-harness` 贡献新增中文 Agent 任务的文档记录已保留（详见 Phase 6 计划），本阶段不实际提交 PR。
-
 ## Install
 
 To install the `lm-eval` package from the github repository, run:
 
 ```bash
-git clone --depth 1 https://github.com/EleutherAI/lm-evaluation-harness
+git clone --depth 1 https://github.com/fyf820/lm-evaluation-harness
 cd lm-evaluation-harness
 pip install -e .
 ```
@@ -918,7 +919,7 @@ For more information on the library and how everything fits together, see our [d
 To get started with development, first clone the repository and install the dev dependencies:
 
 ```bash
-git clone https://github.com/EleutherAI/lm-evaluation-harness
+git clone https://github.com/fyf820/lm-evaluation-harness
 cd lm-evaluation-harness
 pip install -e ".[dev,hf]"
 ````
